@@ -1194,7 +1194,7 @@ export class OneShot {
     this.log(`Browser task initiated: ${result.request_id}`);
 
     if (options.wait !== false && result.request_id) {
-      return this.pollJob(result.request_id, options.timeout ?? 300, options.signal, options.onStatusUpdate, undefined, 'browser');
+      return this.pollJob(result.request_id, options.timeout ?? 1920, options.signal, options.onStatusUpdate, undefined, 'browser');
     }
     return markUntrusted(result, 'browser') as BrowserResult;
   }
