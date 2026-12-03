@@ -1682,8 +1682,10 @@ export interface UnifiedBalance {
 
 
 export interface ComputeSchedule {
-  /** Cron expression (UTC). Minimum interval: 15 minutes. */
+  /** Cron expression, read in `timezone`. Minimum interval: 15 minutes. */
   cron: string;
+  /** IANA time zone the cron is read in, such as "America/New_York"; omitted means UTC. */
+  timezone?: string;
   /** USDC budget per run */
   budget_per_run: number;
   /** Maximum number of runs (optional - runs indefinitely if omitted) */
@@ -1891,6 +1893,7 @@ export interface ComputeQuote {
   total_budget: string;
   expires_at: string;
   schedule_cron?: string;
+  schedule_timezone?: string;
   budget_per_run?: number;
   max_runs?: number;
   projected_runs?: number;
@@ -1987,6 +1990,7 @@ export interface ComputeGoalStatus {
   created_at: string;
   schedule?: {
     cron: string;
+    timezone?: string;
     budget_per_run: string;
     max_runs: number | null;
     run_count: number;
