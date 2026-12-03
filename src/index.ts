@@ -46,7 +46,7 @@ import { Approvals, ActionPolicies } from './approvals';
 // Keep receipt on its subpath: node:crypto breaks browser bundles, and providerCost is not public.
 
 // Keep in sync with package.json `version`. Guarded by version.test.ts.
-const SDK_VERSION = '0.65.0';
+const SDK_VERSION = '0.66.0';
 
 /** Shared state between the WebSocket and HTTP branches of one job wait. */
 interface JobWaitState {

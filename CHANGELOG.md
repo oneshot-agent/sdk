@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.66.0 — 2026-12-03
 
 - `approvals.waitFor` honours cancellation and its timeout during signing, fetch and response-body reads. Cancellation stops polling without withdrawing the approval. Timeout returns the latest snapshot, or throws `OneShotError('Approval wait timed out')` if no snapshot arrived (#4257).
 - `compute()` sends `budget_usdc: 0` instead of dropping it, so the API refuses it and the call throws `ValidationError` before any payment. It used to be left out, and the goal was quoted and paid at OneShot's estimate. A positive budget is sent as before, and an omitted one is still estimated (#4121).
 - `subscribeToTask` recovers from clock skew like other reads do: a clock-window proof refusal before the stream opens (A2A returns it inside the JSON-RPC error's `data`) corrects the signing clock from `server_time` and opens once more with a fresh nonce, inside the same deadline and abort signal. Token sessions, other refusals and errors after the stream starts are thrown as before (#4118).
 - `createTaskPushNotificationConfig`, `getTaskPushNotificationConfig`, `listTaskPushNotificationConfigs` and `deleteTaskPushNotificationConfig` manage the callback URLs on a compute goal you own; its terminal status is POSTed to each. Create and delete send a write proof, get and list a read proof, and an access token works for all four. `TaskPushNotificationConfig`, `PushNotificationAuthentication`, `CreateTaskPushNotificationConfigOptions`, `ListTaskPushNotificationConfigsOptions` and `TaskPushNotificationConfigList` are exported (#4082).
+- `maxCost` is checked against the amount the payment actually signs, not only the quote total (#4141).
+- Phone-reveal waits keep to their deadline through signing, fetches and body reads, and return the latest snapshot when it passes (#4089).
+- Add `getComputeOutputsPage(goalId, { limit, cursor })`, returning `{ outputs, next_cursor }`; `getComputeOutputs` still returns the first page (#4075).
+- Add `subscribeToTask(taskId, { signal })`: one bounded SSE connection to an existing platform A2A task, yielding `A2ATaskEvent`s; it never reconnects (#4081).
+- `browser()` waits up to 1920 seconds by default, the worker's supported execution window, instead of 300 (#4325).
+- `ComputeTask.status` is typed as its six states and `phase` is the phase name (`string | null`); failed tasks carry `failure_class` and `error` (#3953, #3932).
+- Types follow the API: `ComputeEndReason` adds `limit_reached`, goal warnings add `value_field_without_result_address`, and domains carry `email_authentication` (#4356, #3831, #3878).
 
 ## 0.65.0
 
