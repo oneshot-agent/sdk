@@ -524,6 +524,7 @@ export interface WebReadResult extends UntrustedContent {
 }
 
 export interface VoiceCallOptions extends ToolOptions {
+  voice_profile?: string;
   /** The objective of the call - what should the OneShot Agent accomplish */
   objective: string;
   /** Target phone number(s) in E.164 format. Array triggers conference mode analysis. */
@@ -1480,6 +1481,8 @@ export interface BrowserTaskOptions extends ToolOptions {
   profile_id?: string;
   /** Legacy step-derived budget allowance (default: 50, supported: 25–100); not an exact action limit. */
   max_steps?: number;
+  /** Longest the task may run, including time in a site's waiting room, in minutes (default: 30, supported: 5–120). The quote holds this many minutes of waiting; only the minutes waited are charged. */
+  max_wait_minutes?: number;
 }
 
 export interface BrowserCookie {
@@ -1514,6 +1517,9 @@ export interface BrowserQuote {
   task_preview: string;
   estimated_steps: number;
   max_steps: number;
+  max_wait_minutes?: number;
+  /** The most the quote holds for waiting-room time. */
+  wait_ceiling?: string;
   estimated_cost: string;
   has_output_schema: boolean;
   start_url: string | null;
@@ -1542,7 +1548,12 @@ export interface BrowserResult {
   success?: boolean | null;
   error_reason?: string;
   error_ref?: string;
-
+  /** Seconds the task spent in a site's waiting room. */
+  waited_seconds?: number;
+  /** The waiting room seen (`queue-it`, `cloudflare`, `imperva` or `generic`), or null. */
+  waiting_room?: string | null;
+  /** Queue hosts the task visited; a task restricted by `allowed_domains` may visit these only to wait. */
+  queue_hosts_visited?: string[];
 }
 
 export interface RefineBuildOptions extends ToolOptions {
@@ -1695,7 +1706,10 @@ export interface ComputeSchedule {
 export interface ComputeOptions extends ToolOptions {
   /** Natural language objective for the orchestrator */
   objective: string;
-  /** Additional parameters / constraints */
+  /**
+   * Additional parameters / constraints. `owner_profile: { profile_id, allow?: { domains?, numbers? } }` binds an owner
+   * profile and where its values may be sent (registrable domains; E.164 numbers).
+   */
   params?: Record<string, unknown>;
   /** Suggested budget in USDC (server will estimate if omitted) */
   budget_usdc?: number;
@@ -1731,7 +1745,8 @@ export interface ComputeOptions extends ToolOptions {
   /**
    * The most you would pay for one purchase, all in: product, shipping, tax and fee. It is added to
    * the total and unused money comes back as credit. A live total above it waits for your approval.
-   * Without it, the quote does not fund purchases and the goal pauses at one it can't afford.
+   * 0 funds nothing and every purchase waits for your approval. Without it, the quote does not fund
+   * purchases and the goal pauses at one it can't afford.
    */
   purchase_limit_usdc?: number;
   /**
@@ -1751,7 +1766,7 @@ export type ComputeDoneCheck =
   /** At least `at_least` calls of `tool` that reached `status` (default `completed`). */
   | { kind: 'count'; of: 'tasks'; tool: string; status?: 'completed' | 'failed'; at_least: number }
   /** At least `at_least` events of one type, e.g. replies to the goal's emails. */
-  | { kind: 'count'; of: 'events'; event_type: 'email_reply' | 'sms_reply' | 'voice_completed' | 'task_completed' | 'task_failed'; at_least: number }
+  | { kind: 'count'; of: 'events'; event_type: 'email_reply' | 'sms_reply' | 'voice_completed' | 'task_completed' | 'task_failed' | 'watch_changed'; at_least: number }
   /** At least `at_least` of the goal's emails that got at least as far as `status` (default `sent`). */
   | { kind: 'count'; of: 'emails'; status?: 'sent' | 'delivered' | 'opened'; at_least: number }
   /** The latest completed result of `tool`, at `path` (dot-separated; omit for the whole result). Give `equals` or `at_least`. */
@@ -1843,7 +1858,7 @@ export interface ComputeGoalScope {
   overhead: { uses: Pick<ComputeScopeUse, 'tool' | 'qty' | 'max_attempts' | 'drivers'>[]; step_allowance: number };
   volume: { kind: 'list'; count: number } | { kind: 'open' };
   unpriced: { name: string; reason: 'connection' | 'quoted_tool'; assumption?: string }[];
-  /** The most per purchase, all in. `purchase_limit_usdc` on the request wins over this. */
+  /** The most per purchase, all in; 0 holds every purchase for approval. `purchase_limit_usdc` on the request wins over this. */
   purchase_limit_usdc?: number;
 }
 
@@ -2042,7 +2057,7 @@ export interface ComputeTask {
   task_type: string;
   tool: string | null;
   description: string;
-  status: 'pending' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
+  status: 'pending' | 'running' | 'waiting' | 'scheduled' | 'completed' | 'failed' | 'cancelled';
   /** The phase name the orchestrator gave the task. */
   phase: string | null;
   sequence: number | null;
@@ -2068,7 +2083,7 @@ export interface ComputeTask {
 
 export interface ComputeTaskListOptions {
   /** Only tasks with this status. */
-  status?: 'pending' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
+  status?: 'pending' | 'running' | 'waiting' | 'scheduled' | 'completed' | 'failed' | 'cancelled';
   /** Tasks per page, 1 to 500 (default 100). */
   limit?: number;
   /** The `next_cursor` of the previous page. */
@@ -2729,6 +2744,73 @@ export type DiscoverToolsResult =
   | { kind: 'directory'; categories: { category: string; label: string; count: number }[] }
   | { kind: 'tools'; tools: { name: string; purpose: string; requiredInputs: string[] }[];
       nextCursor: string | null; message?: string; searchedCategories?: string[] };
+
+/** A custom field of a profile or a person; its placeholder segment is the label as a slug (`Member ID` is `member-id`). */
+export interface ProfileCustomField { label: string; value: string }
+
+/** The contact details of a profile. */
+export interface ProfileContact {
+  name?: string;
+  email?: string;
+  phone?: string;
+  address?: { line1: string; line2?: string; city: string; region?: string; postal_code?: string; country: string };
+}
+
+/** A person of a household profile. `key` (a lowercase slug, unique in the profile) names them in placeholders. */
+export interface ProfilePerson {
+  key: string;
+  role: 'child' | 'adult' | 'guardian' | 'other';
+  first_name: string;
+  last_name?: string;
+  /** YYYY-MM-DD. */
+  dob?: string;
+  grade?: string;
+  school?: string;
+  allergies?: string;
+  medical_notes?: string;
+  emergency_contacts?: { name: string; relation: string; phone: string }[];
+  custom?: ProfileCustomField[];
+}
+
+/** `createProfile`. A household holds up to 10 people; a business holds contact details and custom fields only. */
+export interface OwnerProfileCreate {
+  name: string;
+  /** Default `household`. */
+  kind?: 'household' | 'business';
+  contact?: ProfileContact;
+  people?: ProfilePerson[];
+  custom?: ProfileCustomField[];
+}
+
+/**
+ * `updateProfile`. `contact` and `custom` replace what is stored (`contact: null` removes it); each person in
+ * `people` replaces the stored person with the same key, or is added; `remove_people` removes by key.
+ */
+export interface OwnerProfileUpdate {
+  name?: string;
+  contact?: ProfileContact | null;
+  people?: ProfilePerson[];
+  remove_people?: string[];
+  custom?: ProfileCustomField[];
+}
+
+/** A profile as every read returns it: the visible part only. No stored detail beyond these is ever returned. */
+export interface OwnerProfile {
+  id: string;
+  name: string;
+  kind: 'household' | 'business';
+  visible: {
+    /** The day the ages were computed on (YYYY-MM-DD). */
+    as_of: string;
+    people: { key: string; role: ProfilePerson['role']; first_name: string; age: number | null; grade: string | null }[];
+    /** Paths of the fields present (`contact.phone`, `people.maya.dob`); each is the placeholder `{{profile.<path>}}`. */
+    fields: string[];
+    /** The label of each custom field path. */
+    labels: Record<string, string>;
+  };
+  created_at: string;
+  updated_at: string;
+}
 
 /** One of the agent's connections (`GET /v1/connections`). A read of a connected system takes its `id` as `connection_id`. */
 export interface AgentConnection {

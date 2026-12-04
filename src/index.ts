@@ -928,6 +928,7 @@ export class OneShot {
       target_number: options.target_number,
     };
 
+    if (options.voice_profile !== undefined) payload.voice_profile = options.voice_profile;
     if (options.caller_persona) payload.caller_persona = options.caller_persona;
     if (options.caller_name) payload.caller_name = options.caller_name;
     if (options.context) payload.context = options.context;
@@ -1158,6 +1159,9 @@ export class OneShot {
     if (options.max_steps !== undefined && (!Number.isInteger(options.max_steps) || options.max_steps < 25 || options.max_steps > 100)) {
       throw new ValidationError('max_steps must be between 25 and 100', 'max_steps');
     }
+    if (options.max_wait_minutes !== undefined && (!Number.isInteger(options.max_wait_minutes) || options.max_wait_minutes < 5 || options.max_wait_minutes > 120)) {
+      throw new ValidationError('max_wait_minutes must be between 5 and 120', 'max_wait_minutes');
+    }
 
     const payload: Record<string, unknown> = {
       task: options.task,
@@ -1169,6 +1173,7 @@ export class OneShot {
     if (options.session_id) payload.session_id = options.session_id;
     if (options.profile_id) payload.profile_id = options.profile_id;
     if (options.max_steps) payload.max_steps = options.max_steps;
+    if (options.max_wait_minutes !== undefined) payload.max_wait_minutes = options.max_wait_minutes;
 
     const { execResp } = await this.runQuoteToPay<BrowserQuote>({
       endpoint: '/v1/tools/browser',
@@ -1194,7 +1199,8 @@ export class OneShot {
     this.log(`Browser task initiated: ${result.request_id}`);
 
     if (options.wait !== false && result.request_id) {
-      return this.pollJob(result.request_id, options.timeout ?? 1920, options.signal, options.onStatusUpdate, undefined, 'browser');
+      // The task may run for max_wait_minutes; the poll allows two more for the result to be saved.
+      return this.pollJob(result.request_id, options.timeout ?? (options.max_wait_minutes ?? 30) * 60 + 120, options.signal, options.onStatusUpdate, undefined, 'browser');
     }
     return markUntrusted(result, 'browser') as BrowserResult;
   }
@@ -1812,6 +1818,41 @@ export class OneShot {
   async listConnections(): Promise<import('./types').AgentConnection[]> {
     const data = await this.route<{ connections: import('./types').AgentConnection[] }>('GET', '/v1/connections');
     return data.connections;
+  }
+
+  /**
+   * Create an owner profile (a household of up to 10 people, or a business) for goals to act for. Free; 5 per agent.
+   * Details are encrypted and never returned; reads show roles, first names, ages, grades and which fields exist.
+   * Bind with `params: { owner_profile: { profile_id, allow: { domains, numbers } } }`; other fields reach the goal only
+   * as placeholders like `{{profile.people.maya.dob}}`, filled in only for browser and email on `allow.domains`, texts and
+   * calls to `allow.numbers` (E.164) and mail to the profile's own address. Any other call carrying one is refused.
+   * @example `await agent.createProfile({ name: 'Home', people: [{ key: 'maya', role: 'child', first_name: 'Maya' }] })`
+   */
+  async createProfile(profile: import('./types').OwnerProfileCreate): Promise<import('./types').OwnerProfile> {
+    return this.route('POST', '/v1/profiles', { body: { ...profile } });
+  }
+
+  /** The agent's profiles, visible part only. Free. */
+  async listProfiles(): Promise<import('./types').OwnerProfile[]> {
+    return (await this.route<{ profiles: import('./types').OwnerProfile[] }>('GET', '/v1/profiles')).profiles;
+  }
+
+  /** One profile, visible part only. Free. */
+  async getProfile(profileId: string): Promise<import('./types').OwnerProfile> {
+    this.validate(profileId, 'profileId');
+    return this.route('GET', '/v1/profiles/{id}', { params: { id: profileId } });
+  }
+
+  /** Change a profile: see {@link OwnerProfileUpdate} for what each field replaces. Free. */
+  async updateProfile(profileId: string, change: import('./types').OwnerProfileUpdate): Promise<import('./types').OwnerProfile> {
+    this.validate(profileId, 'profileId');
+    return this.route('PATCH', '/v1/profiles/{id}', { params: { id: profileId }, body: { ...change } });
+  }
+
+  /** Delete a profile. Goals bound to it see none of its details from then on. Free. */
+  async deleteProfile(profileId: string): Promise<{ id: string; deleted: true }> {
+    this.validate(profileId, 'profileId');
+    return this.route('DELETE', '/v1/profiles/{id}', { params: { id: profileId } });
   }
 
   /** Free, grant-filtered search over the public tool catalog. */
