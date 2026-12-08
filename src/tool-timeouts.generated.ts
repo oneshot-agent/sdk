@@ -2,5 +2,6 @@
 /** Default polling limits in seconds, keyed by API route. Unlisted tools keep their existing default. */
 export const TOOL_TIMEOUTS: Readonly<Partial<Record<string, number>>> = {
   "/v1/tools/ledger/bank-reconciliation": 1020,
-  "/v1/tools/lookup/company-dossier": 1020
+  "/v1/tools/lookup/company-dossier": 1020,
+  "/v1/tools/tax/working-papers": 1320
 };

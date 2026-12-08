@@ -113,8 +113,8 @@ const result = verifyReceipt(receiptFromWire(wireReceipt), jwks);
 // result.valid, or result.reason: 'malformed_receipt' | 'key_not_found' | 'digest_mismatch' | 'signature_invalid'
 ```
 
-Or from a shell: `npx @oneshot-agent/sdk receipt.json` (exit `0` valid, `1` invalid, `2` bad input).
-Old keys stay in the key set, so old receipts keep verifying.
+Or from a shell: `npx @oneshot-agent/sdk receipt.json [jwksUrlOrPath]` (exit `0` valid, `1` invalid, `2` input/download error).
+Remote public-key downloads have a 30-second total deadline, including the response body. A timeout cancels the download and exits `2`; retry or supply a local JWKS file as the second argument to verify offline. Old keys stay in the key set, so old receipts keep verifying.
 
 Reads of private data (inbox, notifications, balances, browser profiles) carry a
 signed proof that you hold the wallet. A wallet address is public; your inbox is not.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `agent.policy.set` and `agent.approvals.create` send the input as it was when called. A change made to those objects while the wallet signed used to reach the API, on the first request and on the clock-correction retry. Other requests are sent as before (#4502).
 - A `ComputeDoneCheck` event count accepts `watch_changed`: a change found by a watch the goal made.
 - `browser()` takes `max_wait_minutes` (5 to 120, default 30): the longest the task may run, a site's waiting room included. The wait poll defaults to that plus two minutes. `BrowserResult` adds `waited_seconds` and `waiting_room`; `BrowserQuote` adds `max_wait_minutes` and `wait_ceiling`.
 - Add `createProfile`, `listProfiles`, `getProfile`, `updateProfile` and `deleteProfile` for owner profiles: a household (contact details, up to 10 people, custom fields) or a business (contact details and custom fields) that a goal acts for with `params.owner_profile: { profile_id }`. Details are encrypted when stored and never returned; reads answer the visible part (`OwnerProfile.visible`: roles, first names, ages, grades and the paths of the fields present). An agent holds at most 5 profiles. `OwnerProfile`, `OwnerProfileCreate`, `OwnerProfileUpdate`, `ProfilePerson`, `ProfileContact` and `ProfileCustomField` are exported.

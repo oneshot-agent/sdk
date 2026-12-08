@@ -252,9 +252,9 @@ export class OneShot {
   }, input => this.executeToolRequest('/v1/tools/physical-mail/send', { ...input, wait: false }));
 
   /** Ask a named human to decide, and read decisions. See ./approvals.ts. */
-  readonly approvals = new Approvals((path, method, body, scope, signal) => this.agentJson(path, method, body, scope, signal));
+  readonly approvals = new Approvals((path, method, body, scope, signal) => this.agentJson(path, method, body, scope, signal, true));
   /** Which paid calls run, are denied, or wait for approval. Wallet sessions write it. */
-  readonly policy = new ActionPolicies((path, method, body, scope) => this.agentJson(path, method, body, scope));
+  readonly policy = new ActionPolicies((path, method, body, scope) => this.agentJson(path, method, body, scope, undefined, true));
 
   private readonly provider: WalletProvider;
   private readonly rpcProvider: ethers.JsonRpcProvider;
@@ -3016,18 +3016,22 @@ export class OneShot {
    * console.log(`${b.spent_today_usdc} of ${b.daily_usdc} spent, resets ${b.resets_at}`);
    * ```
    */
-  /** Signed-proof JSON request to a free agent route; returns `data`. Errors map through failFromResponse. */
-  private async agentJson<T>(path: string, method: string, body?: unknown, scope: 'read' | 'write' = 'read', signal?: AbortSignal): Promise<T> {
+  /** Signed-proof JSON request to a free agent route; returns `data`. Errors map through failFromResponse.
+   * `snapshotBody` sends the body as it was when the call was made, whatever the caller does to it while the wallet signs. */
+  private async agentJson<T>(path: string, method: string, body?: unknown, scope: 'read' | 'write' = 'read', signal?: AbortSignal, snapshotBody = false): Promise<T> {
     const request = signal ? deadlineScope(signal, 30_000) : undefined;
     const read = <U>(work: Promise<U>) => request ? abortable(work, request.signal) : work;
     try {
       request?.signal.throwIfAborted();
+      const hasBody = body !== undefined && method !== 'GET';
+      // An approval or a policy must not change between the call and its delivery, so it is serialized before the signing wait.
+      const snapshot = snapshotBody && hasBody ? JSON.stringify(body) : undefined;
       const headers = await read(this.signedReadHeaders(scope));
       request?.signal.throwIfAborted();
       const response = await read(this.fetchApi(`${this.baseUrl}${path}`, {
         method,
         headers: { 'Content-Type': 'application/json', ...headers },
-        ...(body === undefined || method === 'GET' ? {} : { body: JSON.stringify(body) }),
+        ...(hasBody ? { body: snapshot ?? JSON.stringify(body) } : {}),
         signal: request?.signal ?? AbortSignal.timeout(30_000),
       }));
       request?.signal.throwIfAborted();

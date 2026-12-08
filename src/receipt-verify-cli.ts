@@ -23,11 +23,23 @@ export interface VerifyReceiptCliResult {
 
 async function loadJwks(jwksArg: string, fetchImpl: typeof fetch): Promise<ReceiptJwks> {
   if (/^https?:\/\//i.test(jwksArg)) {
-    const response = await fetchImpl(jwksArg);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch JWKS from ${jwksArg}: HTTP ${response.status}`);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const response = await fetchImpl(jwksArg, { signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch JWKS from ${jwksArg}: HTTP ${response.status}`);
+      }
+      return await response.json() as ReceiptJwks;
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new Error('JWKS download timed out after 30 seconds. Retry or pass a local JWKS file as jwksUrlOrPath.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
     }
-    return await response.json() as ReceiptJwks;
   }
   return JSON.parse(readFileSync(jwksArg, 'utf8')) as ReceiptJwks;
 }
