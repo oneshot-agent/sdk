@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `voice()` takes `max_hold_minutes` (0 to 60, default 0): how long the call may wait on hold for a person, on top of `max_duration_minutes`. The wait poll adds it. `VoiceCallResult` adds `hold_seconds` (#4474).
+- A completed result keeps its `workbook_url`: the download path the API sends beside `result` for VAT working papers. `waitForResult` and waited tool calls used to drop it. The completion push carries it too, so the result is the same whichever of the push and the poll arrives first. A job with no workbook has no `workbook_url` (#4539).
+- `voice()` takes `consent`: the attestation `{ type, obtained_at, source }` an AI call to a US number needs, one for every number or an array with one entry (or null) per number. Without it the API refuses the call with `consent_required` before payment. `VoiceConsent` is exported (#4414).
 - `agent.policy.set` and `agent.approvals.create` send the input as it was when called. A change made to those objects while the wallet signed used to reach the API, on the first request and on the clock-correction retry. Other requests are sent as before (#4502).
 - A `ComputeDoneCheck` event count accepts `watch_changed`: a change found by a watch the goal made.
 - `browser()` takes `max_wait_minutes` (5 to 120, default 30): the longest the task may run, a site's waiting room included. The wait poll defaults to that plus two minutes. `BrowserResult` adds `waited_seconds` and `waiting_room`; `BrowserQuote` adds `max_wait_minutes` and `wait_ceiling`.

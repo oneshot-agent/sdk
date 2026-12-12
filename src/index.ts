@@ -6,6 +6,12 @@ export type { UntrustedContent } from './untrusted-content';
 import { Hunts } from './hunts';
 import type { DurableRecoveryEndpoint, RecoveryEndpoint, RecoveryResponse } from './recovery';
 export type { RecoveryEndpoint, RecoveryResponse } from './recovery';
+export interface SettlementLookup {
+  settlement_id: string;
+  status: 'pending' | 'ambiguous' | 'settled' | 'failed' | 'credited_back';
+  amount_usdc: string;
+  settlement_tx: string | null;
+}
 import type { SolveOptions, SolveResultFor } from './solve';
 export * from './solve';
 import type { PredictOptions, PredictPendingResult, PredictResultFor } from './predict';
@@ -923,6 +929,12 @@ export class OneShot {
       throw new ValidationError('max_duration_minutes must be between 1 and 30', 'max_duration_minutes');
     }
 
+    // Read once: the caller may change options while the call is being paid for.
+    const holdMinutes = options.max_hold_minutes;
+    if (holdMinutes !== undefined && !(Number.isInteger(holdMinutes) && holdMinutes >= 0 && holdMinutes <= 60)) {
+      throw new ValidationError('max_hold_minutes must be a whole number between 0 and 60', 'max_hold_minutes');
+    }
+
     const payload: Record<string, unknown> = {
       objective: options.objective,
       target_number: options.target_number,
@@ -933,6 +945,8 @@ export class OneShot {
     if (options.caller_name) payload.caller_name = options.caller_name;
     if (options.context) payload.context = options.context;
     if (options.max_duration_minutes) payload.max_duration_minutes = options.max_duration_minutes;
+    if (holdMinutes) payload.max_hold_minutes = holdMinutes;
+    if (options.consent) payload.consent = options.consent;
 
     const { execResp: callResp } = await this.runQuoteToPay<VoiceQuote>({
       endpoint: '/v1/tools/voice/call',
@@ -963,8 +977,8 @@ export class OneShot {
     this.log(`Call initiated: ${result.request_id}`);
 
     if (options.wait !== false && result.request_id) {
-      // Wait for the longest the call may run, plus two minutes to dial and settle.
-      const timeout = options.timeout ?? (options.max_duration_minutes ?? 10) * 60 + 120;
+      // Wait for the longest the call may run, hold included, plus two minutes to dial and settle.
+      const timeout = options.timeout ?? ((options.max_duration_minutes ?? 10) + (holdMinutes ?? 0)) * 60 + 120;
       return this.pollJob(result.request_id, timeout, options.signal, options.onStatusUpdate, undefined, 'voice');
     }
     return markUntrusted(result, 'voice') as VoiceCallResult;
@@ -2613,8 +2627,11 @@ export class OneShot {
    * }
    * ```
    */
-  async spendBreakdown(options?: { period?: number }): Promise<SpendBreakdown> {
-    const qs = this.buildQuery({ period: options?.period || undefined });
+  async spendBreakdown(options?: { period?: number; subcategories?: boolean }): Promise<SpendBreakdown> {
+    const qs = this.buildQuery({
+      period: options?.period || undefined,
+      subcategories: options?.subcategories === true ? true : undefined,
+    });
     const response = await this.fetchApi(`${this.baseUrl}/v1/analytics/spend/breakdown${qs ? `?${qs}` : ''}`, {
       headers: await this.signedReadHeaders()
     });
@@ -3345,7 +3362,7 @@ export class OneShot {
   }
 
   /** Recover a durable submission or generic keyed result without another quote or payment. */
-  async recoverRequest(options: { endpoint: DurableRecoveryEndpoint; idempotencyKey: string }): Promise<{ request_id: string; receipt_id: string; status: string; settlement_status: string }>;
+  async recoverRequest(options: { endpoint: DurableRecoveryEndpoint; idempotencyKey: string }): Promise<{ request_id: string; receipt_id: string; status: string; settlement_status: string; idempotency_key?: string; amount_usdc?: string }>;
   async recoverRequest(options: { endpoint: RecoveryEndpoint; idempotencyKey: string }): Promise<RecoveryResponse>;
   async recoverRequest(options: { endpoint: RecoveryEndpoint; idempotencyKey: string }): Promise<RecoveryResponse> {
     const query = new URLSearchParams({ endpoint: options.endpoint, key: options.idempotencyKey });
@@ -3356,9 +3373,15 @@ export class OneShot {
     return this.readReliabilityJson('/v1/status', false, true);
   }
 
+  /** Read an uncertain payment's recorded outcome without signing another payment. */
+  async getSettlement(settlementId: string): Promise<SettlementLookup> {
+    this.validate(settlementId, 'settlementId');
+    return this.readReliabilityJson(`/v1/settlements/${encodeURIComponent(settlementId)}`, true);
+  }
+
   private async executeToolRequest<T>(endpoint: string, options: ToolOptions & Record<string, unknown>, quoteId?: string): Promise<T> {
     // LinkedIn writes act through a human's account and cannot be recalled: always keyed.
-    const reliable = /(?:^|\/)(lookup\/person-(profile|email|email-status)|lookup\/place-permits|lookup\/company-private-raises|lookup\/company-fund-holdings|solve|predict|linkedin\/(reply|message|profile-view|react|invite(?:\/withdraw)?))$/.test(endpoint);
+    const reliable = /(?:^|\/v1\/tools\/)(lookup\/person-(profile|email|email-status|posts)|lookup\/place-permits|lookup\/company-(profile|private-raises|fund-holdings)|find\/(person|business)|web-read|search|solve|predict|linkedin\/(reply|message|profile-view|react|invite(?:\/withdraw)?))$/.test(endpoint);
     const key = options.idempotencyKey ?? (reliable ? ethers.hexlify(ethers.randomBytes(16)) : undefined);
     if (options.totalTimeoutMs !== undefined && (!Number.isFinite(options.totalTimeoutMs) || options.totalTimeoutMs <= 0)) {
       throw new ValidationError('totalTimeoutMs must be positive', 'totalTimeoutMs');
@@ -3628,6 +3651,7 @@ export class OneShot {
       for (const field of ['cached', 'fetched_at']) {
         if (field in job) value[field] = job[field];
       }
+      if (typeof job.workbook_url === 'string' && job.workbook_url) value.workbook_url = job.workbook_url;
       return value;
     }
     return result;
@@ -4053,7 +4077,7 @@ export class OneShot {
     // Identity Verification requires wallet proof on the payment leg too, to recover keyed submissions.
     const provenPayment = /(?:^|\/)identity\/start$/.test(endpoint);
     const askedForProof = !!extraHeaders?.['x-agent-proof'];
-    const proofScope = /(lookup\/person-(profile|email|email-status)|lookup\/place-permits|lookup\/company-private-raises|lookup\/company-fund-holdings|physical-mail\/send|solve|predict)$/.test(endpoint)
+    const proofScope = /(?:^|\/v1\/tools\/)(lookup\/person-(profile|email|email-status|posts)|lookup\/place-permits|lookup\/company-(profile|private-raises|fund-holdings)|find\/(person|business)|web-read|search|physical-mail\/send|solve|predict)$/.test(endpoint)
       ? 'submit'
       : askedForProof ? 'read' : 'write';
     const headers: Record<string, string> = {
@@ -4240,7 +4264,7 @@ export class OneShot {
       resp = await this.makeRequest(endpoint, data, signed.auth, quoteId, signal, timeoutMs, extraHeaders);
     } catch (err) {
       // Keyed writes may already be queued server-side after a transport failure: keep the reservation.
-      if (!/(lookup\/person-(profile|email|email-status)|lookup\/place-permits|lookup\/company-private-raises|lookup\/company-fund-holdings|physical-mail\/send|solve|predict|linkedin\/(reply|message|profile-view|react|invite(?:\/withdraw)?))$/.test(endpoint)) this.releaseUsdcReservation(signed.reservation);
+      if (!/(?:^|\/v1\/tools\/)(lookup\/person-(profile|email|email-status|posts)|lookup\/place-permits|lookup\/company-(profile|private-raises|fund-holdings)|find\/(person|business)|web-read|search|physical-mail\/send|solve|predict|linkedin\/(reply|message|profile-view|react|invite(?:\/withdraw)?))$/.test(endpoint)) this.releaseUsdcReservation(signed.reservation);
       throw err;
     }
     // A settlement_ambiguous payment may be spent: keep its reservation until it expires.

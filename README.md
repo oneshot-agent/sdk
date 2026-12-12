@@ -126,7 +126,7 @@ The SDK signs it for you and asks the runtime for a connection of its own per pr
 import { JobError, JobTimeoutError, ToolError, ValidationError, ContentBlockedError } from '@oneshot-agent/sdk';
 
 try {
-  await agent.voice({ objective: 'Book a table for 2 at 7pm', target_number: '+14155551234' });
+  await agent.voice({ objective: 'Book a table for 2 at 7pm', target_number: '+14155551234', consent: { type: 'prior_express', obtained_at: '2026-03-14', source: 'crm:contact-8841' } });
 } catch (error) {
   if (error instanceof JobError) {
     // Branch on error.code, never on the message.

@@ -523,6 +523,16 @@ export interface WebReadResult extends UntrustedContent {
   cost?: number;
 }
 
+/** The caller's attestation that the called party agreed to calls with an artificial or prerecorded voice. */
+export interface VoiceConsent {
+  /** `prior_express_written` is needed for telemarketing. */
+  type: 'prior_express' | 'prior_express_written';
+  /** When consent was given: an ISO 8601 date or date-time, not in the future. */
+  obtained_at: string;
+  /** Where the consent is on record, e.g. a signed form URL or a CRM record id (max 500 characters). */
+  source: string;
+}
+
 export interface VoiceCallOptions extends ToolOptions {
   voice_profile?: string;
   /** The objective of the call - what should the OneShot Agent accomplish */
@@ -537,6 +547,13 @@ export interface VoiceCallOptions extends ToolOptions {
   context?: string;
   /** Maximum call duration in minutes (1-30). Without `timeout`, the SDK waits this long (default 10) plus 2 minutes. */
   max_duration_minutes?: number;
+  /** Longest the call may wait on hold for a person, in minutes (0-60, default 0), on top of `max_duration_minutes`. Unused hold minutes are credited back. Without `timeout`, the SDK waits this much longer. */
+  max_hold_minutes?: number;
+  /**
+   * Consent attestation, required for a US number: one for every number in `target_number`, or an array with one
+   * entry (or null) per number in the same order. Without it the call is refused with `consent_required` before payment.
+   */
+  consent?: VoiceConsent | Array<VoiceConsent | null>;
 }
 
 export interface SmsOptions extends ToolOptions {
@@ -1170,6 +1187,8 @@ export interface VoiceCallResult {
   memo?: string;
   cost?: number;
   credit_issued?: number;
+  /** Seconds the call waited on hold for a person. */
+  hold_seconds?: number;
 }
 
 export interface SmsQuote {
@@ -1554,6 +1573,12 @@ export interface BrowserResult {
   waiting_room?: string | null;
   /** Queue hosts the task visited; a task restricted by `allowed_domains` may visit these only to wait. */
   queue_hosts_visited?: string[];
+  /** Distinct task state when the browser stopped before entering payment details. */
+  state?: 'awaiting_owner_payment';
+  /** Payment surface detected before stopping (`card_fields` or `payment_iframe`). */
+  payment_step?: 'card_fields' | 'payment_iframe';
+  /** True when the browser session was kept alive for owner handoff. */
+  session_kept?: boolean;
 }
 
 export interface RefineBuildOptions extends ToolOptions {
@@ -1587,11 +1612,19 @@ export interface UpdateBuildOptions extends ToolOptions {
 }
 
 
+export interface SpendSubcategory {
+  subcategory: string;
+  total: string;
+  count: number;
+  pct: number;
+}
+
 export interface SpendCategory {
   category: string;
   total: string;
   count: number;
   pct: number;
+  subcategories?: SpendSubcategory[];
 }
 
 export interface SpendBreakdown {
