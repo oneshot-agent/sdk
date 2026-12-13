@@ -534,6 +534,7 @@ export interface VoiceConsent {
 }
 
 export interface VoiceCallOptions extends ToolOptions {
+  voiceProfile?: string;
   voice_profile?: string;
   /** The objective of the call - what should the OneShot Agent accomplish */
   objective: string;
@@ -1174,6 +1175,7 @@ export interface VoiceCallResult {
   /** Receipt id (`rcpt_…`) for this call. Pass to `tagReceiptValue` to annotate value later. */
   receipt_id?: string;
   status: string;
+  /** `customer_ended`, `assistant_ended`, `transferred`, `no_answer`, `busy`, `voicemail`, `silence_timeout`, `max_duration`, `canceled`, `failed_to_connect`, `error` or `other`. */
   ended_reason?: string;
   duration_seconds?: number;
   transcript?: string;

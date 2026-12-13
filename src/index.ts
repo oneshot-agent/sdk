@@ -136,6 +136,8 @@ function validateSwapBufferMultiplier(m: number | undefined): number {
 
 
 export * from './types';
+export * from './voice';
+import type { CallerId, BridgeCallOptions, BridgeCallResult, VoiceSessionOptions, VoiceSessionResult, VoiceSessionTarget, VoiceSessionTargetResult, SpeechOptions, SpeechResult } from './voice';
 
 import type {
   TokenInfo, PaymentInfo, PaymentRequirements, PaymentAuthorization,
@@ -940,7 +942,10 @@ export class OneShot {
       target_number: options.target_number,
     };
 
-    if (options.voice_profile !== undefined) payload.voice_profile = options.voice_profile;
+    if (options.voiceProfile !== undefined && options.voice_profile !== undefined && options.voiceProfile !== options.voice_profile) {
+      throw new ValidationError('voiceProfile and voice_profile must agree', 'voiceProfile');
+    }
+    if (options.voiceProfile !== undefined || options.voice_profile !== undefined) payload.voice_profile = options.voiceProfile ?? options.voice_profile;
     if (options.caller_persona) payload.caller_persona = options.caller_persona;
     if (options.caller_name) payload.caller_name = options.caller_name;
     if (options.context) payload.context = options.context;
@@ -1556,6 +1561,76 @@ export class OneShot {
     return markUntrusted(await response.json(), 'sms_inbox_list') as SmsInboxResult;
   }
 
+
+  async callerIds(): Promise<{ caller_ids: CallerId[] }> {
+    return this.signedJson('GET', '/v1/tools/voice/caller-ids', undefined, 'read', 'Failed to list caller IDs');
+  }
+
+  async addCallerId(phone: string): Promise<CallerId> {
+    this.validate(phone, 'phone');
+    return this.signedJson('POST', '/v1/tools/voice/caller-ids', { phone }, 'write', 'Failed to verify caller ID');
+  }
+
+  async deleteCallerId(id: string): Promise<{ id: string; deleted: boolean }> {
+    this.validate(id, 'id');
+    return this.signedJson('DELETE', `/v1/tools/voice/caller-ids/${encodeURIComponent(id)}`, undefined, 'write', 'Failed to delete caller ID');
+  }
+
+  /** Returns on admission so the caller can control the live call. */
+  async bridgeCall(options: BridgeCallOptions): Promise<BridgeCallResult> {
+    return this.executeToolRequest('/v1/tools/voice/bridge', { ...options, wait: false });
+  }
+
+  async getBridgeCall(id: string): Promise<BridgeCallResult> {
+    return this.liveVoiceControl('bridge', id);
+  }
+
+  async connectBridgeCall(id: string): Promise<BridgeCallResult> {
+    return this.liveVoiceControl('bridge', id, 'connect', {});
+  }
+
+  async hangupBridgeCall(id: string): Promise<BridgeCallResult> {
+    return this.liveVoiceControl('bridge', id, 'hangup', {});
+  }
+
+  async recordBridgeCall(id: string, paused: boolean): Promise<BridgeCallResult> {
+    return this.liveVoiceControl('bridge', id, 'recording', { paused });
+  }
+
+  /** Returns on admission; targets are appended separately. */
+  async voiceSession(options: VoiceSessionOptions): Promise<VoiceSessionResult> {
+    return this.executeToolRequest('/v1/tools/voice/sessions', { ...options, wait: false });
+  }
+
+  async getVoiceSession(id: string): Promise<VoiceSessionResult> {
+    return this.liveVoiceControl('sessions', id);
+  }
+
+  async addVoiceSessionTargets(id: string, targets: VoiceSessionTarget[]): Promise<VoiceSessionResult & { added: VoiceSessionTargetResult[] }> {
+    return this.liveVoiceControl('sessions', id, 'targets', { targets });
+  }
+
+  async skipVoiceSession(id: string, targetId?: string): Promise<VoiceSessionResult> {
+    return this.liveVoiceControl('sessions', id, 'skip', targetId === undefined ? {} : { target_id: targetId });
+  }
+
+  async endVoiceSession(id: string): Promise<VoiceSessionResult> {
+    return this.liveVoiceControl('sessions', id, 'end', {});
+  }
+
+  async recordVoiceSession(id: string): Promise<VoiceSessionResult> {
+    return this.liveVoiceControl('sessions', id, 'recording', {});
+  }
+
+  async speech(options: SpeechOptions): Promise<SpeechResult> {
+    return this.executeToolRequest('/v1/tools/speech', { ...options });
+  }
+
+  private async liveVoiceControl<T>(resource: 'bridge' | 'sessions', id: string, action?: string, body?: unknown): Promise<T> {
+    this.validate(id, 'id');
+    return this.signedJson(action ? 'POST' : 'GET', `/v1/tools/voice/${resource}/${encodeURIComponent(id)}${action ? `/${action}` : ''}`,
+      body, action ? 'write' : 'read', 'Voice control failed');
+  }
 
   /**
    * Get this agent a voice number without placing a call. Returns the existing
@@ -3316,6 +3391,7 @@ export class OneShot {
       data.payment_attempt_id,
       data.stage,
       data.diagnostics,
+      data.error === 'payment_verification_failed' ? 'refused_before_payment' : 'unknown',
     );
   }
 
@@ -3395,7 +3471,9 @@ export class OneShot {
       return markUntrusted(await abortable(this.executeToolRequestImpl<T>(endpoint, { ...options, idempotencyKey: key, signal: scope.signal }, quoteId, context), scope.signal), endpoint);
     } catch (error) {
       if (scope.timedOut()) throw new RequestTimeoutError(Date.now() - started, context.phase, key, context.requestId, context.receiptId);
-      if (error instanceof Error) Object.assign(error, { idempotencyKey: key, requestId: context.requestId, receiptId: context.receiptId, phase: context.phase });
+      if (error instanceof Error) Object.assign(error, { idempotencyKey: key,
+        ...(context.requestId ? { requestId: context.requestId } : {}),
+        receiptId: context.receiptId, phase: context.phase });
       throw error;
     } finally { scope.close(); }
   }
@@ -3888,7 +3966,8 @@ export class OneShot {
             settle(() => {
               cleanup();
               wait.via = 'ws';
-              reject(new JobError(`Job failed: ${msg.error ?? 'Unknown'}`, requestId, String(msg.error ?? 'Unknown'), msg.error_code as string | undefined, msg.result as Record<string, unknown> | undefined));
+              reject(new JobError(`Job failed: ${msg.error ?? 'Unknown'}`, requestId, String(msg.error ?? 'Unknown'), msg.error_code as string | undefined, msg.result as Record<string, unknown> | undefined,
+                msg.refund === 'pending' || msg.refund === 'credited' ? msg.refund : null, requestId));
             });
           }
         } catch {
@@ -3981,7 +4060,8 @@ export class OneShot {
 
         if (job.status === 'failed') {
           if (wait) wait.via = 'http';
-          throw new JobError(`Job failed: ${job.error ?? 'Unknown'}`, requestId, String(job.error ?? 'Unknown'), job.error_code as string | undefined, job.result as Record<string, unknown> | undefined);
+          throw new JobError(`Job failed: ${job.error ?? 'Unknown'}`, requestId, String(job.error ?? 'Unknown'), job.error_code as string | undefined, job.result as Record<string, unknown> | undefined,
+            job.refund === 'pending' || job.refund === 'credited' ? job.refund : null, requestId);
         }
 
         retries = 0;

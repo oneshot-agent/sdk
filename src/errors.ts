@@ -38,7 +38,14 @@ export class OneShotError extends Error {
   }
 }
 
+export type ToolOutcome = 'failed' | 'refused_before_payment' | 'unknown';
+export type ToolRefund = 'pending' | 'credited' | null;
+
 export class ToolError extends OneShotError {
+  public readonly requestId?: string;
+  public readonly code?: string;
+  public readonly outcome: ToolOutcome;
+  public readonly refund: ToolRefund;
   /** Server-requested delay in milliseconds; undefined when absent or invalid. */
   public readonly retryAfterMs?: number;
 
@@ -51,6 +58,21 @@ export class ToolError extends OneShotError {
     super(message);
     this.name = 'ToolError';
     this.retryAfterMs = retryAfterMs(retryAfter);
+    let body: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(responseBody);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed;
+    } catch { /* A proxy error page gives no evidence about payment or execution. */ }
+    this.requestId = typeof body.request_id === 'string' && body.request_id.trim() ? body.request_id : undefined;
+    this.code = typeof body.error_code === 'string' ? body.error_code
+      : typeof body.error === 'string' ? body.error : undefined;
+    this.outcome = body.outcome === 'failed' || body.outcome === 'refused_before_payment' || body.outcome === 'unknown'
+      ? body.outcome
+      : body.status === 'failed' && this.requestId ? 'failed'
+      : ['proof_store_unavailable', 'payer_proof_unavailable', 'payment_processing_unavailable'].includes(this.code ?? '')
+        ? 'refused_before_payment' : 'unknown';
+    // A failed job alone does not promise a refund: some tools may already have produced side effects.
+    this.refund = this.outcome === 'failed' && (body.refund === 'pending' || body.refund === 'credited') ? body.refund : null;
   }
 }
 
@@ -82,6 +104,7 @@ export interface PaymentDiagnostics {
 }
 
 export class PaymentError extends OneShotError {
+  readonly refund = null;
   constructor(
     message: string,
     public readonly reason: string,
@@ -91,6 +114,8 @@ export class PaymentError extends OneShotError {
     public readonly paymentAttemptId?: string,
     public readonly stage?: string,
     public readonly diagnostics?: PaymentDiagnostics,
+    public readonly outcome: ToolOutcome = 'unknown',
+    public readonly requestId?: string,
   ) {
     super(message);
     this.name = 'PaymentError';
@@ -105,6 +130,8 @@ export class PaymentError extends OneShotError {
  * Not a ToolError on purpose: a generic "retry on 5xx" would sign and send a second payment.
  */
 export class SettlementAmbiguousError extends OneShotError {
+  readonly outcome = 'unknown';
+  readonly refund = null;
   constructor(
     message: string,
     public readonly settlementId?: string,
@@ -115,6 +142,7 @@ export class SettlementAmbiguousError extends OneShotError {
 }
 
 export class JobError extends OneShotError {
+  readonly outcome = 'failed';
   constructor(
     message: string,
     public readonly jobId: string,
@@ -125,7 +153,9 @@ export class JobError extends OneShotError {
     // source_unsupported, checkout_failed, internal_error.
     // Branch on this to decide whether to fund/fix vs. blind-retry.
     public readonly code?: string,
-    public readonly partialResult?: Record<string, unknown>
+    public readonly partialResult?: Record<string, unknown>,
+    public readonly refund: ToolRefund = null,
+    public readonly requestId?: string,
   ) {
     super(message);
     this.name = 'JobError';
@@ -144,6 +174,8 @@ export class JobTimeoutError extends OneShotError {
 
 /** The server may have accepted work even when no response reached the caller. */
 export class RequestTimeoutError extends OneShotError {
+  readonly outcome = 'unknown';
+  readonly refund = null;
   constructor(
     public readonly elapsedMs: number,
     public readonly phase: string,

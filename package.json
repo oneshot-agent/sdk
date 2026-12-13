@@ -28,7 +28,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LIVE_CALLING.md"
   ],
   "scripts": {
     "build": "tsc",

@@ -2,7 +2,7 @@
 
 Your agent can think. This lets it act: send email, make calls, research,
 buy, build sites. It pays per action, gets a signed receipt, and spends
-nothing you did not allow.
+nothing you did not allow. [Live calling and speech](LIVE_CALLING.md).
 
 ## Install
 
@@ -139,12 +139,12 @@ try {
 }
 ```
 
-- `JobError.code` is one of `insufficient_funds` `payment_failed` `invalid_input`
-  `content_blocked` `rate_limited` `service_unavailable` `service_auth`
-  `enrichment_exhausted` `target_unreachable` `source_unsupported`
-  `checkout_failed` `internal_error`. [What each means](https://docs.oneshotagent.com/api-reference/status#error-codes).
+- `JobError.code` is one of `insufficient_funds` `payment_failed` `invalid_input` `content_blocked` `rate_limited` `service_unavailable` `service_auth`
+  `enrichment_exhausted` `target_unreachable` `source_unsupported` `checkout_failed` `internal_error`. [What each means](https://docs.oneshotagent.com/api-reference/status#error-codes).
 - Input the SDK can check throws `ValidationError` before anything is paid.
 - Emergency numbers are refused: `EmergencyNumberError`.
+
+Paid-tool `ToolError`s expose `requestId`, `code`, `outcome` (`failed`, `refused_before_payment`, `unknown`), and `refund` (`pending`, `credited`, or `null`). A failed job alone does not promise a refund. Keep the original key when the outcome is unknown. See [paid-tool errors](https://docs.oneshotagent.com/sdk/tool-errors).
 
 ## Waiting and stopping
 
@@ -205,7 +205,7 @@ await agent.deleteTaskPushNotificationConfig(goalId, hookId); // deleting drops 
 
 - [Documentation](https://docs.oneshotagent.com)
 - [MCP Server](https://www.npmjs.com/package/@oneshot-agent/mcp-server): local, or hosted at `https://win.oneshotagent.com/mcp` with an access token
-- [Python SDK (LangChain)](https://pypi.org/project/langchain-oneshot/): 54 tools plus the lookup tools as LangChain BaseTool
+- [Python SDK (LangChain)](https://pypi.org/project/langchain-oneshot/): 69 tools plus the lookup tools as LangChain BaseTool
 - [Python SDK (Core)](https://pypi.org/project/oneshot-python/)
 - [Pricing](https://docs.oneshotagent.com/pricing)
 - [GitHub](https://github.com/oneshot-agent/sdk)
