@@ -315,6 +315,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   "voice/voice",
   "voice_bridge",
   "voice_bridge_connect",
+  "voice_bridge_delete_recordings",
   "voice_bridge_get",
   "voice_bridge_hangup",
   "voice_bridge_recording",
@@ -332,6 +333,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   "web_search"
 ]);
 export const UNTRUSTED_ROUTES: ReadonlyArray<readonly [string, string]> = [
+  ["DELETE","/v1/tools/voice/bridge/:id/recordings"],
   ["GET","/v1/tools/inbox"],
   ["GET","/v1/tools/inbox/:emailId"],
   ["GET","/v1/tools/linkedin/accounts/:id/conversations"],

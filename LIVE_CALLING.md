@@ -52,6 +52,10 @@ const state = await agent.getBridgeCall(call.id);
 await agent.hangupBridgeCall(call.id);
 ```
 
+After a bridge ends, `await agent.deleteBridgeRecordings(id)` discards its audio and transcript.
+Poll `getBridgeCall(id)` while `recording.status` is `deleting`. The final status is `deleted`.
+The call and its charges remain available.
+
 `bridgeCall` and `voiceSession` return on admission without polling, even when
 `wait: true` is supplied. They use the normal quote/payment transport, including
 `maxCost`, `idempotencyKey` and `approvalId`. Keep a returned `webhook_secret` if

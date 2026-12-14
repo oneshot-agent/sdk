@@ -1598,6 +1598,14 @@ export class OneShot {
     return this.liveVoiceControl('bridge', id, 'recording', { paused });
   }
 
+  /** Discard all media of an ended bridge. Poll getBridgeCall until recording.status is deleted. */
+  async deleteBridgeRecordings(id: string): Promise<BridgeCallResult> {
+    this.validate(id, 'id');
+    if (id === '.' || id === '..') throw new ValidationError('Invalid bridge ID', 'id');
+    return this.signedJson('DELETE', `/v1/tools/voice/bridge/${encodeURIComponent(id)}/recordings`,
+      undefined, 'write', 'Failed to delete bridge recordings');
+  }
+
   /** Returns on admission; targets are appended separately. */
   async voiceSession(options: VoiceSessionOptions): Promise<VoiceSessionResult> {
     return this.executeToolRequest('/v1/tools/voice/sessions', { ...options, wait: false });

@@ -96,7 +96,7 @@ export interface BridgeCallResult extends LiveVoiceResult {
   recording: {
     mode: 'off' | 'ask' | 'always';
     paused: boolean | null;
-    status: 'off' | 'in_call' | 'processing' | 'failed' | 'ready';
+    status: 'off' | 'in_call' | 'processing' | 'failed' | 'ready' | 'deleting' | 'deleted';
     files: Array<{ id: string; leg: 'person' | 'target' | null; started_at: string | null; url: string }>;
   };
 }
