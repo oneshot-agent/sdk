@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.0 — 2026-12-14
+
+- Call `deleteBridgeRecordings(id)` after a bridge ends to discard its audio and transcript. The call log remains available. Check `recording.status` for `deleting` or `deleted`.
+
 ## 0.67.0 — 2026-12-14
 
 - Start live calls with verified caller IDs, bridge two people or open a session with an optional AI opener. Call `takeoverVoiceSession` to remove the AI while both people stay connected.
