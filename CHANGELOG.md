@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.1 — 2026-12-14
+
+- `OneShot.route()` now rejects dot segments in paths and substituted parameters before signing or sending a request. This prevents URL normalization from changing the destination (#4746).
+
 ## 0.68.0 — 2026-12-14
 
 - Call `deleteBridgeRecordings(id)` after a bridge ends to discard its audio and transcript. The call log remains available. Check `recording.status` for `deleting` or `deleted`.
