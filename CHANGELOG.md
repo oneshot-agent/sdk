@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.67.0 — 2026-12-14
 
+- Start live calls with verified caller IDs, bridge two people or open a session with an optional AI opener. Call `takeoverVoiceSession` to remove the AI while both people stay connected.
 - `voice()` takes `max_hold_minutes` (0 to 60, default 0): how long the call may wait on hold for a person, on top of `max_duration_minutes`. The wait poll adds it. `VoiceCallResult` adds `hold_seconds` (#4474).
 - A completed result keeps its `workbook_url`: the download path the API sends beside `result` for VAT working papers. `waitForResult` and waited tool calls used to drop it. The completion push carries it too, so the result is the same whichever of the push and the poll arrives first. A job with no workbook has no `workbook_url` (#4539).
 - `voice()` takes `consent`: the attestation `{ type, obtained_at, source }` an AI call to a US number needs, one for every number or an array with one entry (or null) per number. Without it the API refuses the call with `consent_required` before payment. `VoiceConsent` is exported (#4414).

@@ -1,9 +1,41 @@
 # Live calling and speech
 
+## AI opener and takeover
+
+Pass `ai_opener` when creating a session to have an assistant introduce the
+caller after a human answers. The person stays connected and can speak at any
+time. The assistant leaves after saying `handoff_line`; takeover removes it
+early without hanging up either person or skipping the target. Omit `ai_opener`
+for a person-led session. The session quote includes the AI leg when enabled.
+
+```json
+{
+  "voice_profile": "named",
+  "objective": "Introduce Sam and hand over the call.",
+  "context": "Returning a requested call about an appointment.",
+  "caller_name": "Sam",
+  "handoff_line": "Sam, over to you.",
+  "max_seconds": 30
+}
+```
+
+Only `context` is optional. `max_seconds` is an integer from 1 to 3600,
+including setup. Use 2–140 characters for `handoff_line`. For an AI opener or
+`speech`/`audio_url` voicemail, supply real `consent` on each target covered by
+the account's consent rules. Never invent consent.
+
 ## TypeScript
 
-`voice({ ..., voiceProfile: 'named' })` selects a configured AI voice profile
-(`voice_profile` remains supported). For a human-led call, verify the person's
+Use `agent.voice({ ...call, voiceProfile: 'live', voice: 'cedar' })` to choose
+a profile and speaker for an outbound call. The alias `voice_profile` is supported.
+Read `await agent.voicePreference()` for the saved choice and voice catalog.
+Wallet sessions can save `await agent.setVoicePreference('female')` or reset
+with `'auto'`. Omit `voice` to use the saved choice. Explicit `'auto'` follows
+the caller identity for this call. Janine defaults to a female voice.
+Both `'male'` and `'female'` work across profiles. An exact name requires a
+compatible profile. The quote pins the speaker through payment.
+
+For a human-led call, verify the person's
 phone with `addCallerId(phone)`: the carrier rings it and the person enters the
 returned `code`. Use `callerIds()` to check verification and `deleteCallerId(id)`
 to remove it. Verification changes require a wallet or OAuth session.
@@ -39,11 +71,19 @@ const audio = await agent.speech({ text: 'Hello there.', format: 'mp3', voice_pr
 
 `recordVoiceSession(id)` starts session recording after consent. Voicemail modes
 are `skip`, `person`, `audio_url` (with `audio_url`) and `speech` (with `text` and
-optional `voice_profile`). AI or prerecorded voicemail for US targets requires
-consent on each target; never invent consent. Target batches accept 1–50 entries,
+optional `voice_profile`). Session responses omit speech `text` after retention erases it.
+Target batches accept 1–50 entries,
 with optional `recipient_timezone`, `not_after` and `metadata`. Quiet hours and
-suppression checks remain server-enforced. AI opener and takeover are deferred
-until the API supports them.
+suppression checks remain server-enforced.
+
+With `opener` set to the `VoiceSessionOpener` object above:
+
+```typescript
+const started = await agent.voiceSession({ person_number: '+442079460000', ai_opener: opener });
+await agent.addVoiceSessionTargets(started.id, [{ number: '+442079460001', consent }]);
+// Invoke when the caller wants to interrupt the assistant.
+const takeOver = () => agent.takeoverVoiceSession(started.id);
+```
 
 ## Python
 
@@ -54,8 +94,8 @@ All methods have blocking and async forms (prefix the name with `a`):
 | Verify / list / remove caller IDs | `add_caller_id(phone)`, `caller_ids()`, `delete_caller_id(id)` |
 | Start a human-led bridge | `bridge_call(person_number, target_number, **options)` |
 | Bridge controls and state | `connect_bridge_call(id)`, `hangup_bridge_call(id)`, `record_bridge_call(id, paused)`, `get_bridge_call(id)` |
-| Start a calling session | `voice_session(person_number, **options)` |
-| Session controls and state | `add_voice_session_targets(id, targets)`, `skip_voice_session(id, target_id=None)`, `record_voice_session(id)`, `end_voice_session(id)`, `get_voice_session(id)` |
+| Start a calling session | `voice_session(person_number, ai_opener=opener, **options)` (opener optional) |
+| Session controls and state | `add_voice_session_targets(id, targets)`, `takeover_voice_session(id)`, `skip_voice_session(id, target_id=None)`, `record_voice_session(id)`, `end_voice_session(id)`, `get_voice_session(id)` |
 | Render audio | `speech(text, format, voice_profile=..., voice=...)` |
 
 Caller ID verification rings your phone; enter the returned `code` there and
@@ -82,8 +122,12 @@ Voicemail modes are `skip`, `person`, `audio_url` (with `audio_url`) and `speech
 (with `text` and optional `voice_profile`). Obtain consent before recording or
 using AI/prerecorded voicemail where required; never invent it. Supplying the
 current `target_id` when skipping protects retries from skipping a later target.
-AI opener and takeover await their API implementation. Existing `voice` and
-`avoice` accept `voice_profile` for AI calls.
+For an opener, use `await client.avoice_session(person_number, ai_opener=opener)`
+with the `VoiceSessionOpener` dict above. Once the assistant is speaking, use
+`await client.atakeover_voice_session(session["id"])` to interrupt it. Existing
+`voice` and `avoice` accept `voice_profile` and `voice` for AI calls. Use
+`get_voice_preference()` and `set_voice_preference("auto")` to read or reset
+the saved choice. Async methods have the prefix `a`.
 
 ## MCP
 
@@ -92,17 +136,18 @@ AI opener and takeover await their API implementation. Existing `voice` and
   the carrier rings. Writes require a wallet or OAuth session.
 - `oneshot_voice_bridge`, `_get`, `_connect`, `_hangup`, `_recording`: connect a
   verified person's phone to a target, with confirmation and recording controls.
-- `oneshot_voice_session_create`, `_add_targets`, `_get`, `_skip`, `_recording`,
+- `oneshot_voice_session_create`, `_add_targets`, `_get`, `_takeover`, `_skip`, `_recording`,
   `_end`: keep the person connected while dialling targets one at a time.
 - `oneshot_speech`: turn text into an MP3 or WAV file, optionally selecting a
   `voice_profile` and a named `voice` within that profile.
 
 Create returns immediately with an ID for controls. Keep the returned webhook
 secret when configuring a webhook. Start recording only after consent. Supply
-`target_id` when skipping so retries cannot skip a later target. US targets need
-consent for AI or prerecorded voicemail; never invent consent. AI opener and
-takeover await the corresponding API endpoints. `oneshot_voice` already accepts
-`voice_profile` for autonomous AI calls.
+`target_id` when skipping so retries cannot skip a later target. Pass the object
+above as `ai_opener` to `oneshot_voice_session_create`, then call
+`oneshot_voice_session_takeover` with `{"id": "<session id>"}` to interrupt the
+assistant. `oneshot_voice` accepts
+`voice_profile` and `voice` for autonomous AI calls.
 
 For a bridge or session held by action policy, retry the same input with the
 returned `approval_id` after a human approves it. The adapter sends it as the
@@ -112,7 +157,7 @@ approval header rather than part of the call payload.
 
 `OneShotToolkit.get_tools()` includes caller ID verification/list/delete,
 bridged-call creation/get/connect/hangup/recording, calling-session
-creation/get/add-targets/skip/recording/end, and speech generation. They use the
+creation/get/add-targets/takeover/skip/recording/end, and speech generation. They use the
 same `oneshot_voice_caller_id_*`, `oneshot_voice_bridge*`,
 `oneshot_voice_session_*` and `oneshot_speech` names as MCP.
 
@@ -123,7 +168,9 @@ on admission so an agent can control the live call. Caller ID verification rings
 the person's own phone and returns the code to enter there. Obtain consent before
 recording or leaving AI/prerecorded voicemail; never invent it. `target_id` on
 session skip protects retries from skipping a later target. `VoiceTool` accepts
-`voice_profile`; AI opener and takeover are deferred until their API endpoints land.
+`voice_profile` and `voice`. Pass `ai_opener` to `VoiceSessionTool` as in MCP. To take over,
+import `VoiceSessionTakeoverTool` from `langchain_oneshot` and call
+`VoiceSessionTakeoverTool(client=client).invoke({"id": session_id})`.
 
 For a bridge or session held by action policy, retry the same input with the
 returned `approval_id` after a human approves it. The adapter sends it as the

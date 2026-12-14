@@ -536,6 +536,8 @@ export interface VoiceConsent {
 export interface VoiceCallOptions extends ToolOptions {
   voiceProfile?: string;
   voice_profile?: string;
+  /** A named voice, female, male or auto. Omit to follow the saved agent preference. */
+  voice?: string;
   /** The objective of the call - what should the OneShot Agent accomplish */
   objective: string;
   /** Target phone number(s) in E.164 format. Array triggers conference mode analysis. */

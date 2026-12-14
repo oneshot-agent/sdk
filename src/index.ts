@@ -52,7 +52,7 @@ import { Approvals, ActionPolicies } from './approvals';
 // Keep receipt on its subpath: node:crypto breaks browser bundles, and providerCost is not public.
 
 // Keep in sync with package.json `version`. Guarded by version.test.ts.
-const SDK_VERSION = '0.66.0';
+const SDK_VERSION = '0.67.0';
 
 /** Shared state between the WebSocket and HTTP branches of one job wait. */
 interface JobWaitState {
@@ -947,6 +947,7 @@ export class OneShot {
     }
     if (options.voiceProfile !== undefined || options.voice_profile !== undefined) payload.voice_profile = options.voiceProfile ?? options.voice_profile;
     if (options.caller_persona) payload.caller_persona = options.caller_persona;
+    if (options.voice !== undefined) payload.voice = options.voice;
     if (options.caller_name) payload.caller_name = options.caller_name;
     if (options.context) payload.context = options.context;
     if (options.max_duration_minutes) payload.max_duration_minutes = options.max_duration_minutes;
@@ -1608,6 +1609,10 @@ export class OneShot {
 
   async addVoiceSessionTargets(id: string, targets: VoiceSessionTarget[]): Promise<VoiceSessionResult & { added: VoiceSessionTargetResult[] }> {
     return this.liveVoiceControl('sessions', id, 'targets', { targets });
+  }
+
+  async takeoverVoiceSession(id: string): Promise<VoiceSessionResult> {
+    return this.liveVoiceControl('sessions', id, 'takeover', {});
   }
 
   async skipVoiceSession(id: string, targetId?: string): Promise<VoiceSessionResult> {
@@ -3133,6 +3138,17 @@ export class OneShot {
     } finally {
       request?.close();
     }
+  }
+
+  /** Saved outbound preference and the catalog for each call profile. */
+  voicePreference() {
+    return this.agentJson<{ voice: string; profiles: Record<string, string[]> }>('/v1/agents/me/voice', 'GET');
+  }
+
+  /** Pass auto to clear the agent's preference and follow the caller identity. */
+  setVoicePreference(voice: string) {
+    this.assertWalletSession('change the saved voice');
+    return this.agentJson<{ voice: string }>('/v1/agents/me/voice', 'PUT', { voice }, 'write');
   }
 
   async budgets(): Promise<AgentBudgetStatus> {

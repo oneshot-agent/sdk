@@ -2,7 +2,7 @@
 
 Your agent can think. This lets it act: send email, make calls, research,
 buy, build sites. It pays per action, gets a signed receipt, and spends
-nothing you did not allow. [Live calling and speech](LIVE_CALLING.md).
+nothing you did not allow. [Live calling and speech](LIVE_CALLING.md): `voiceSession` accepts `ai_opener`; `takeoverVoiceSession(id)` removes it.
 
 ## Install
 
@@ -205,7 +205,7 @@ await agent.deleteTaskPushNotificationConfig(goalId, hookId); // deleting drops 
 
 - [Documentation](https://docs.oneshotagent.com)
 - [MCP Server](https://www.npmjs.com/package/@oneshot-agent/mcp-server): local, or hosted at `https://win.oneshotagent.com/mcp` with an access token
-- [Python SDK (LangChain)](https://pypi.org/project/langchain-oneshot/): 69 tools plus the lookup tools as LangChain BaseTool
+- [Python SDK (LangChain)](https://pypi.org/project/langchain-oneshot/): 70 tools plus the lookup tools as LangChain BaseTool
 - [Python SDK (Core)](https://pypi.org/project/oneshot-python/)
 - [Pricing](https://docs.oneshotagent.com/pricing)
 - [GitHub](https://github.com/oneshot-agent/sdk)

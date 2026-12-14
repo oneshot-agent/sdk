@@ -25,8 +25,18 @@ export type SessionVoicemail =
   | { mode: 'audio_url'; audio_url: string }
   | { mode: 'speech'; text: string; voice_profile?: string };
 
+export interface VoiceSessionOpener {
+  voice_profile: string;
+  objective: string;
+  context?: string;
+  caller_name: string;
+  handoff_line: string;
+  max_seconds: number;
+}
+
 export interface VoiceSessionOptions extends ToolOptions {
   person_number: string;
+  ai_opener?: VoiceSessionOpener;
   caller_id?: string;
   record?: 'off' | 'ask' | 'always';
   voicemail?: SessionVoicemail;
@@ -105,9 +115,10 @@ export interface VoiceSessionTargetResult extends VoiceLegResult {
 }
 
 export interface VoiceSessionResult extends LiveVoiceResult {
+  ai_opener?: VoiceSessionOpener;
   status: 'starting' | 'ringing' | 'in_call' | 'dialling' | 'waiting' | 'ended';
   record: 'off' | 'ask' | 'always';
-  voicemail: SessionVoicemail;
+  voicemail: SessionVoicemail | { mode: 'speech'; text?: never; voice_profile?: string };
   current_target_id: string | null;
   targets: VoiceSessionTargetResult[];
   recording: { mode: 'off' | 'ask' | 'always'; status: 'off' | 'paused' | 'in_call' | 'processing' | 'failed' | 'ready' };

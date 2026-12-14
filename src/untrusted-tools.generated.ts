@@ -327,6 +327,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   "voice_session_get",
   "voice_session_recording",
   "voice_session_skip",
+  "voice_session_takeover",
   "web_read",
   "web_search"
 ]);
@@ -515,6 +516,7 @@ export const UNTRUSTED_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ["POST","/v1/tools/voice/sessions/:id/end"],
   ["POST","/v1/tools/voice/sessions/:id/recording"],
   ["POST","/v1/tools/voice/sessions/:id/skip"],
+  ["POST","/v1/tools/voice/sessions/:id/takeover"],
   ["POST","/v1/tools/voice/sessions/:id/targets"],
   ["POST","/v1/tools/web-read"],
 ];
