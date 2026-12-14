@@ -1737,7 +1737,8 @@ export class OneShot {
    * typed method. Follows the Python client's `call_free_get/post/patch/put/delete`:
    *
    * - `path` is the route, with `{name}` (or `:name`) for a path parameter, filled from `params` and URL-encoded
-   *   (`/v1/compute/{goal_id}/budget`). It must start with `/v1/` and hold no `..` or `?`.
+   *   (`/v1/compute/{goal_id}/budget`). It must start with `/v1/` and hold no `..`, `?` or `#`.
+   *   URL parsing would reroute the request, so even encoded dot segments are refused after substitution.
    * - `query` is the query string (null/undefined left out; booleans `true`/`false`; objects and arrays as JSON).
    * - `body` is the JSON body of a `POST`, `PUT` or `PATCH` (an object field is sent as it is); a `GET` or
    *   `DELETE` sends none.
@@ -1767,6 +1768,12 @@ export class OneShot {
       }
       return encodeURIComponent(String(value));
     });
+    let end = filled.length;
+    while (filled.charCodeAt(end - 1) <= 0x20) end--;
+    const urlPath = filled.slice(0, end).replace(/[\t\r\n]/g, '');
+    if (/[/\\](?:\.|%2e){1,2}(?:[/\\]|$)/i.test(urlPath)) {
+      throw new ValidationError(`Not a route of the API: ${path}`, 'path');
+    }
     const qs = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
       if (value === undefined || value === null) continue;
