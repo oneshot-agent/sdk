@@ -1200,6 +1200,7 @@ export class OneShot {
       payload,
       signal: options.signal,
       maxCost: options.maxCost,
+      approvalId: options.approvalId,
       // Browser analysis can be slow server-side; bound the quote leg client-side.
       quoteTimeoutMs: 120000,
       expectMsg: 'Expected 402 for quote',
@@ -2329,8 +2330,24 @@ export class OneShot {
       throw new ToolError('Failed to get compute budget', response.status, await response.text(), response.headers.get('retry-after'));
     }
 
-    const json = await response.json() as { data: ComputeBudgetStatus };
-    return json.data;
+    const { data } = await response.json() as { data: {
+      budget_id: string;
+      goal_id: string;
+      total_budget_usdc: string;
+      spent_usdc: string;
+      reserved_usdc: string;
+      remaining_usdc: string;
+      spend_entries: ComputeBudgetStatus['spend_entries'];
+    } };
+    return {
+      ...data,
+      budgetId: data.budget_id,
+      goalId: data.goal_id,
+      totalBudgetUsdc: data.total_budget_usdc,
+      spentUsdc: data.spent_usdc,
+      reservedUsdc: data.reserved_usdc,
+      remainingUsdc: data.remaining_usdc,
+    };
   }
 
   /** Both values are URL path segments: anything else could address a different route. */
