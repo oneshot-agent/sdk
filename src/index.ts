@@ -52,7 +52,7 @@ import { Approvals, ActionPolicies } from './approvals';
 // Keep receipt on its subpath: node:crypto breaks browser bundles, and providerCost is not public.
 
 // Keep in sync with package.json `version`. Guarded by version.test.ts.
-const SDK_VERSION = '0.68.1';
+const SDK_VERSION = '0.69.0';
 
 /** Shared state between the WebSocket and HTTP branches of one job wait. */
 interface JobWaitState {
@@ -69,6 +69,22 @@ interface JobWaitState {
 const HTTP_POLL_BACKOFF_MS = [300, 600, 1000, 2000] as const;
 /** HTTP poll cadence once the WebSocket has delivered for this request. */
 const HTTP_POLL_RELAXED_MS = 5000;
+
+function computePathParam(value: string, field: 'goalId' | 'key'): string {
+  if (typeof value !== 'string' || (field === 'goalId' && /[/?#]/.test(value))) {
+    throw new ValidationError(`Invalid compute ${field}`, field);
+  }
+  return value.split('/').map(part => {
+    if (!part || /[\\\p{Cc}\p{Cs}]|%(?:25)*(?:2f|5c|3f|23)/iu.test(part) || /^(?:\.|%(?:25)*2e){1,2}$/i.test(part)) {
+      throw new ValidationError(`Invalid compute ${field} path segment`, field);
+    }
+    return encodeURIComponent(part);
+  }).join('/');
+}
+
+function computeGoalPath(goalId: string): string {
+  return `/v1/compute/${computePathParam(goalId, 'goalId')}`;
+}
 
 function isTransientComputeReadError(error: unknown): boolean {
   if (error instanceof ToolError) {
@@ -817,10 +833,14 @@ export class OneShot {
   }
 
   async inboxList(options: InboxListOptions = {}): Promise<InboxListResult> {
+    if (options.cursor !== undefined && typeof options.cursor !== 'string') {
+      throw new ValidationError('cursor must be a string', 'cursor');
+    }
     const qs = this.buildQuery({
       since: options.since || undefined,
       limit: options.limit || undefined,
       include_body: options.include_body ? 'true' : undefined,
+      cursor: options.cursor,
     });
     const response = await this.fetchApi(`${this.baseUrl}/v1/tools/inbox${qs ? `?${qs}` : ''}`, {
       headers: await this.signedReadHeaders()
@@ -864,6 +884,7 @@ export class OneShot {
     const { execResp: buyResp } = await this.runQuoteToPay<CommerceQuote>({
       endpoint: '/v1/tools/commerce/buy',
       payload,
+      extraHeaders: this.idempotencyHeader(options.idempotencyKey),
       signal: options.signal,
       maxCost: options.maxCost,
       approvalId: options.approvalId,
@@ -2087,9 +2108,7 @@ export class OneShot {
    * ```
    */
   async getComputeGoal(goalId: string, options: { signal?: AbortSignal } = {}): Promise<ComputeGoalStatus> {
-    this.validate(goalId, 'goalId');
-
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}`, {
+    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}`, {
       headers: await this.signedReadHeaders(),
       signal: options.signal,
     });
@@ -2232,14 +2251,14 @@ export class OneShot {
    * ```
    */
   async getComputeTasksPage(goalId: string, options: ComputeTaskListOptions = {}): Promise<ComputeTaskPage> {
-    this.validate(goalId, 'goalId');
+    const goalPath = computeGoalPath(goalId);
     const query = new URLSearchParams();
     if (options.status) query.set('status', options.status);
     if (options.limit !== undefined) query.set('limit', String(options.limit));
     if (options.cursor) query.set('cursor', options.cursor);
     const qs = query.toString();
 
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/tasks${qs ? `?${qs}` : ''}`, {
+    const response = await this.fetchApi(`${this.baseUrl}${goalPath}/tasks${qs ? `?${qs}` : ''}`, {
       headers: await this.signedReadHeaders()
     });
 
@@ -2270,13 +2289,13 @@ export class OneShot {
 
   /** One page of outputs in key order, with next_cursor (null on the last page). */
   async getComputeOutputsPage(goalId: string, options: ComputeOutputListOptions = {}): Promise<ComputeOutputPage> {
-    this.validate(goalId, 'goalId');
+    const goalPath = computeGoalPath(goalId);
     const query = new URLSearchParams();
     if (options.limit !== undefined) query.set('limit', String(options.limit));
     if (options.cursor !== undefined) query.set('cursor', options.cursor);
     const qs = query.toString();
 
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/outputs${qs ? `?${qs}` : ''}`, {
+    const response = await this.fetchApi(`${this.baseUrl}${goalPath}/outputs${qs ? `?${qs}` : ''}`, {
       headers: await this.signedReadHeaders()
     });
 
@@ -2290,12 +2309,8 @@ export class OneShot {
 
   /** Read one output of a compute goal by the `key` from `getComputeOutputs` (or a task's `outputs`). */
   async getComputeOutput(goalId: string, key: string): Promise<ComputeOutputContent> {
-    this.validate(goalId, 'goalId');
-    this.validate(key, 'key');
-
-    // The key is a path: keep its slashes, escape everything else.
-    const path = key.split('/').map(encodeURIComponent).join('/');
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/outputs/${path}`, {
+    const path = `${computeGoalPath(goalId)}/outputs/${computePathParam(key, 'key')}`;
+    const response = await this.fetchApi(`${this.baseUrl}${path}`, {
       headers: await this.signedReadHeaders()
     });
 
@@ -2317,9 +2332,7 @@ export class OneShot {
    * ```
    */
   async getComputeBudget(goalId: string): Promise<ComputeBudgetStatus> {
-    this.validate(goalId, 'goalId');
-
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/budget`, {
+    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/budget`, {
       headers: await this.signedReadHeaders()
     });
 
@@ -2417,9 +2430,7 @@ export class OneShot {
    * ```
    */
   async cancelComputeGoal(goalId: string, reason?: string): Promise<{ goal_id?: string; status: string; remaining_budget?: string; message?: string }> {
-    this.validate(goalId, 'goalId');
-
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/cancel`, {
+    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
       body: JSON.stringify({ reason })
@@ -2454,10 +2465,10 @@ export class OneShot {
    * ```
    */
   async respondToComputeTask(goalId: string, input: { task_id: string; response?: string; approved?: boolean }): Promise<{ task_id: string; goal_id: string; task_status: string; orchestrator_action: string }> {
-    this.validate(goalId, 'goalId');
+    const goalPath = computeGoalPath(goalId);
     this.validate(input.task_id, 'task_id');
 
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/respond`, {
+    const response = await this.fetchApi(`${this.baseUrl}${goalPath}/respond`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
       body: JSON.stringify(input)
@@ -2488,8 +2499,7 @@ export class OneShot {
    * ```
    */
   async confirmComputeGoal(goalId: string, input: { approved: boolean; response?: string }): Promise<{ goal_id: string; status: 'completed' | 'active'; end_reason: string | null; orchestrator_action: string }> {
-    this.validate(goalId, 'goalId');
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/respond`, {
+    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/respond`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
       body: JSON.stringify({ confirm_done: input.approved, ...(input.response ? { response: input.response } : {}) }),
@@ -2511,8 +2521,7 @@ export class OneShot {
    * ```
    */
   async disputeComputeGoal(goalId: string, input: { reason?: string } = {}): Promise<{ goal_id: string; status: string; end_reason: string | null; dispute: { at: string; reason: string } }> {
-    this.validate(goalId, 'goalId');
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/respond`, {
+    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/respond`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
       body: JSON.stringify({ dispute: true, ...(input.reason ? { response: input.reason } : {}) }),
@@ -2534,8 +2543,7 @@ export class OneShot {
    * ```
    */
   async continueComputeGoalWithoutTool(goalId: string, input: { message?: string } = {}): Promise<{ goal_id: string; status: string }> {
-    this.validate(goalId, 'goalId');
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/respond`, {
+    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/respond`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
       body: JSON.stringify({ continue_without_tool: true, ...(input.message ? { response: input.message } : {}) }),
@@ -2555,9 +2563,7 @@ export class OneShot {
    * ```
    */
   async pauseComputeGoal(goalId: string, reason?: string): Promise<{ goal_id: string; status: string; run_count: number }> {
-    this.validate(goalId, 'goalId');
-
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/pause`, {
+    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/pause`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
       body: JSON.stringify({ reason })
@@ -2581,9 +2587,7 @@ export class OneShot {
    * ```
    */
   async resumeComputeGoal(goalId: string): Promise<{ goal_id: string; status: string; next_run_at: string; run_count: number }> {
-    this.validate(goalId, 'goalId');
-
-    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/${goalId}/resume`, {
+    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/resume`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
       body: JSON.stringify({})
@@ -2616,12 +2620,11 @@ export class OneShot {
    * ```
    */
   async fundComputeGoal(goalId: string, amount: number): Promise<{ goal_id: string; topped_up: number; total_budget: string; remaining: string }> {
-    this.validate(goalId, 'goalId');
+    const path = `${computeGoalPath(goalId)}/fund`;
     if (!amount || amount <= 0) {
       throw new ValidationError('amount must be a positive number', 'amount');
     }
 
-    const path = `/v1/compute/${goalId}/fund`;
     const payload = { amount };
 
     await this.ensureBudgetsSynced();

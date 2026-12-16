@@ -460,6 +460,8 @@ export interface InboxListOptions {
   since?: string;
   limit?: number;
   include_body?: boolean;
+  /** `next_cursor` from the previous page. Keep the other options unchanged between pages. */
+  cursor?: string;
 }
 
 export interface ShippingAddress {
@@ -1099,6 +1101,8 @@ export interface InboxListResult extends UntrustedContent {
   emails: InboxEmail[];
   count: number;
   has_more: boolean;
+  /** Pass as `cursor` to read the next page; null on the last page. */
+  next_cursor: string | null;
   agent_id: string;
 }
 

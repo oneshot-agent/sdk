@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.69.0 — 2026-12-16
+
+- `inboxList` takes `cursor` and `InboxListResult` adds `next_cursor`: follow it while `has_more` is true to read past the first 100 emails, each returned once (#4778).
+
 ## 0.68.1 — 2026-12-14
 
 - `OneShot.route()` now rejects dot segments in paths and substituted parameters before signing or sending a request. This prevents URL normalization from changing the destination (#4746).
