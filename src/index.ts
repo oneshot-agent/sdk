@@ -1907,7 +1907,16 @@ export class OneShot {
     if (!response.ok) {
       throw new ToolError('Failed to list notifications', response.status, await response.text(), response.headers.get('retry-after'));
     }
-    return response.json() as Promise<NotificationsResult>;
+    type WireNotification = Omit<Notification, 'agentId' | 'createdAt'> & { agent_id: string; created_at: string };
+    const result = await response.json() as { notifications: WireNotification[]; count: number };
+    return {
+      ...result,
+      notifications: result.notifications.map(notification => ({
+        ...notification,
+        agentId: notification.agent_id,
+        createdAt: notification.created_at,
+      })),
+    };
   }
 
   /**
