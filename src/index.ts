@@ -69,6 +69,12 @@ interface JobWaitState {
 const HTTP_POLL_BACKOFF_MS = [300, 600, 1000, 2000] as const;
 /** HTTP poll cadence once the WebSocket has delivered for this request. */
 const HTTP_POLL_RELAXED_MS = 5000;
+/** Re-sign locally before send when signing or suspension aged a proof near or past the API's [-60, 300]s window. */
+const LOCAL_PROOF_MAX_AGE_SEC = 240;
+const LOCAL_PROOF_MAX_FUTURE_SEC = 60;
+/** Request-local marker carried across header spreads so fetchApi skips a second pre-send re-sign. */
+const LOCAL_REFRESH_STATE = Symbol('localRefreshState');
+type ProofHeaders = Record<string, string> & { [LOCAL_REFRESH_STATE]?: 'spent' | 'disabled' };
 
 function computePathParam(value: string, field: 'goalId' | 'key'): string {
   if (typeof value !== 'string' || (field === 'goalId' && /[/?#]/.test(value))) {
@@ -266,10 +272,16 @@ function cdpEthModeError(): ValidationError {
 export class OneShot {
   readonly hunts = new Hunts(this);
   readonly physicalMail = new PhysicalMail(async <T>(path: string, method: string, body?: unknown, mime?: string): Promise<T> => {
+    const signal = AbortSignal.timeout(60_000);
+    const signed = await abortable(
+      this.signedReadHeaders(method === 'GET' ? 'read' : 'write', undefined, { signal }),
+      signal,
+    );
+    signal.throwIfAborted();
     const response = await this.fetchApi(`${this.baseUrl}/v1/tools/physical-mail${path}`, {
-      method, headers: { ...await this.signedReadHeaders(method === 'GET' ? 'read' : 'write'), 'Content-Type': mime ?? 'application/json' },
+      method, headers: { ...signed, 'Content-Type': mime ?? 'application/json' },
       ...(body === undefined ? {} : { body: mime ? body as Uint8Array<ArrayBuffer> : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(60_000),
+      signal,
     });
     if (!response.ok) await this.failFromResponse('Physical mail request failed', response);
     return await response.json() as T;
@@ -1260,11 +1272,14 @@ export class OneShot {
     this.validate(name, 'name');
     if (options.cookies !== undefined && options.storage_state !== undefined) throw new ValidationError('Provide cookies or storage_state, not both', 'options');
 
+    const signal = AbortSignal.timeout(150_000);
+    const signed = await abortable(this.signedReadHeaders('read', undefined, { signal }), signal);
+    signal.throwIfAborted();
     const response = await this.fetchApi(`${this.baseUrl}/v1/tools/browser/profiles`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders()) },
+      headers: { 'Content-Type': 'application/json', ...signed },
       body: JSON.stringify({ name, ...options }),
-      signal: AbortSignal.timeout(150_000),
+      signal,
     });
 
     if (!response.ok) {
@@ -1302,9 +1317,12 @@ export class OneShot {
 
   private async browserProfileSetup(profileId: string, action: string, body: Record<string, unknown> = {}): Promise<BrowserProfileSetup> {
     this.validate(profileId, 'profileId');
+    const signal = AbortSignal.timeout(150_000);
+    const signed = await abortable(this.signedReadHeaders('read', undefined, { signal }), signal);
+    signal.throwIfAborted();
     const response = await this.fetchApi(`${this.baseUrl}/v1/tools/browser/profiles/${encodeURIComponent(profileId)}/setup/${action}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders()) },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(150_000),
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...signed },
+      body: JSON.stringify(body), signal,
     });
     if (!response.ok) throw new ToolError('Browser profile setup failed', response.status, '', response.headers.get('retry-after'));
     return response.json() as Promise<BrowserProfileSetup>;
@@ -1358,11 +1376,14 @@ export class OneShot {
   private async linkedinFree<T>(method: 'GET' | 'POST' | 'DELETE', path: string, opts: { body?: unknown; query?: Record<string, string | undefined>; scope?: string; what: string }): Promise<T> {
     const url = new URL(`${this.baseUrl}/v1/tools/linkedin${path}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, v);
+    const signal = AbortSignal.timeout(60_000);
+    const signed = await abortable(this.signedReadHeaders(opts.scope ?? 'read', undefined, { signal }), signal);
+    signal.throwIfAborted();
     const response = await this.fetchApi(url.toString(), {
       method,
-      headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders(opts.scope ?? 'read')) },
+      headers: { 'Content-Type': 'application/json', ...signed },
       ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
-      signal: AbortSignal.timeout(60_000),
+      signal,
     });
     if (!response.ok) {
       const body = await response.text();
@@ -1819,7 +1840,7 @@ export class OneShot {
       const request = (async () => {
         const response = await this.fetchApi(`${this.baseUrl}${target}`, {
           method,
-          headers: { ...(sendsBody ? { 'Content-Type': 'application/json' } : {}), ...(await this.signedReadHeaders(method === 'GET' ? 'read' : 'write')) },
+          headers: { ...(sendsBody ? { 'Content-Type': 'application/json' } : {}), ...(await this.signedReadHeaders(method === 'GET' ? 'read' : 'write', undefined, { signal: scope.signal })) },
           ...(sendsBody ? { body: JSON.stringify(body ?? {}) } : {}),
           signal: scope.signal,
         });
@@ -2117,8 +2138,12 @@ export class OneShot {
    * ```
    */
   async getComputeGoal(goalId: string, options: { signal?: AbortSignal } = {}): Promise<ComputeGoalStatus> {
-    const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}`, {
-      headers: await this.signedReadHeaders(),
+    const url = `${this.baseUrl}${computeGoalPath(goalId)}`;
+    options.signal?.throwIfAborted();
+    const signing = this.signedReadHeaders('read', undefined, { signal: options.signal });
+    const headers = await (options.signal ? untilAborted(signing, options.signal) : signing);
+    const response = await this.fetchApi(url, {
+      headers,
       signal: options.signal,
     });
 
@@ -2154,7 +2179,7 @@ export class OneShot {
     options.signal?.addEventListener('abort', forward, { once: true });
     const opening = setTimeout(() => request.abort(new DOMException('Task subscription did not open before its deadline', 'TimeoutError')), SUBSCRIPTION_DEADLINE_MS);
     try {
-      const headers = await untilAborted(this.signedReadHeaders(), request.signal);
+      const headers = await untilAborted(this.signedReadHeaders('read', undefined, { signal: request.signal }), request.signal);
       const response = await this.fetchApi(`${this.baseUrl}/a2a/rpc`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
@@ -2959,11 +2984,16 @@ export class OneShot {
   private async stagingOnboarding(method: string, path: string, body?: Record<string, unknown>): Promise<any> {
     if (this._accessToken) throw new Error('Staging onboarding requires a wallet signer');
     const digest = ethers.sha256(ethers.toUtf8Bytes(JSON.stringify(body ?? {}))).slice(2);
-    const headers = await this.signedReadHeaders(`staging:${method}:${path}:${digest}`);
+    const signal = AbortSignal.timeout(10_000);
+    const headers = await abortable(
+      this.signedReadHeaders(`staging:${method}:${path}:${digest}`, undefined, { signal }),
+      signal,
+    );
+    signal.throwIfAborted();
     if (!headers['x-agent-proof']) throw new Error('Could not sign staging application');
     const response = await this.fetchApi(`${this.baseUrl}/v1/staging${path}`, {
       method, headers: { ...headers, 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(10_000),
+      signal,
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const result = await response.json() as any;
@@ -2983,32 +3013,69 @@ export class OneShot {
 
   /** Signed, single-use proofs bind requests to the wallet; an address alone cannot authenticate reads.
    * Signing failure falls back to plain headers with a one-time warning. */
-  private async signedReadHeaders(scope: string = 'read', domainName: string = 'OneShot Agent Auth'): Promise<Record<string, string>> {
-    const base = this.headers();
+  private async signedReadHeaders(
+    scope: string = 'read',
+    domainName: string = 'OneShot Agent Auth',
+    options?: { signal?: AbortSignal; maxAttempts?: number; optionalRefresh?: boolean; skipLocalRefresh?: boolean },
+  ): Promise<Record<string, string>> {
+    // Caller defaults must never impersonate a generated proof on optional-refresh fallback.
+    const base = Object.fromEntries(
+      Object.entries(this.headers()).filter(([name]) => name.toLowerCase() !== 'x-agent-proof'),
+    );
     // The bearer token already binds the request to the agent (and is
     // revocable); the API accepts it in place of the signed proof.
-    if (this._accessToken) return base;
+    if (this._accessToken || options?.signal?.aborted) return base;
+    const maxAttempts = options?.skipLocalRefresh ? 1 : (options?.maxAttempts ?? 2);
+    const withProof = (proof: string, spent: boolean): Record<string, string> => {
+      const headers: ProofHeaders = { ...base, 'x-agent-proof': proof };
+      if (options?.skipLocalRefresh) headers[LOCAL_REFRESH_STATE] = 'disabled';
+      else if (spent) headers[LOCAL_REFRESH_STATE] = 'spent';
+      return headers;
+    };
+    let lastProof: string | undefined;
+    let refreshSpent = false;
     try {
       const agent = this.provider.address;
-      const issuedAt = Math.floor(Date.now() / 1000) + (domainName === 'OneShot Agent Auth' ? this.proofClockOffsetSec : 0);
-      const nonce = ethers.hexlify(ethers.randomBytes(32));
-      const signature = await this.provider.signTypedData(
-        // Separate EIP-712 domains prevent proof replay across services with independent nonce stores.
-        { name: domainName, version: '1' },
-        {
-          AgentReadAuth: [
-            { name: 'agent', type: 'address' },
-            { name: 'scope', type: 'string' },
-            { name: 'issuedAt', type: 'uint256' },
-            { name: 'nonce', type: 'bytes32' },
-          ],
-        },
-        { agent, scope, issuedAt, nonce },
-      );
-      const json = JSON.stringify({ agent, scope, issuedAt, nonce, signature });
-      const proof = typeof Buffer !== 'undefined' ? Buffer.from(json).toString('base64') : btoa(json);
-      return { ...base, 'x-agent-proof': proof };
+      const clockOffset = () => (domainName === 'OneShot Agent Auth' ? this.proofClockOffsetSec : 0);
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const issuedAt = Math.floor(Date.now() / 1000) + clockOffset();
+        const nonce = ethers.hexlify(ethers.randomBytes(32));
+        const signature = await this.provider.signTypedData(
+          // Separate EIP-712 domains prevent proof replay across services with independent nonce stores.
+          { name: domainName, version: '1' },
+          {
+            AgentReadAuth: [
+              { name: 'agent', type: 'address' },
+              { name: 'scope', type: 'string' },
+              { name: 'issuedAt', type: 'uint256' },
+              { name: 'nonce', type: 'bytes32' },
+            ],
+          },
+          { agent, scope, issuedAt, nonce },
+        );
+        const json = JSON.stringify({ agent, scope, issuedAt, nonce, signature });
+        lastProof = typeof Buffer !== 'undefined' ? Buffer.from(json).toString('base64') : btoa(json);
+        if (attempt > 0) refreshSpent = true;
+        const ageSec = Math.floor(Date.now() / 1000) + clockOffset() - issuedAt;
+        if (
+          attempt + 1 < maxAttempts
+          && !options?.signal?.aborted
+          && (ageSec > LOCAL_PROOF_MAX_AGE_SEC || ageSec < -LOCAL_PROOF_MAX_FUTURE_SEC)
+        ) {
+          continue;
+        }
+        return withProof(lastProof, refreshSpent);
+      }
+      return lastProof ? withProof(lastProof, refreshSpent) : base;
     } catch (err) {
+      if (lastProof) {
+        this.log(`Failed to re-sign read proof (using previous proof): ${err}`);
+        return withProof(lastProof, true);
+      }
+      if (options?.optionalRefresh || options?.signal?.aborted) {
+        this.log(`Failed to re-sign read proof (keeping prior state): ${err}`);
+        return base;
+      }
       // Warn once even without debug so a failed proof explains the ensuing authentication failure.
       if (!this.readProofWarned) {
         this.readProofWarned = true;
@@ -3025,15 +3092,55 @@ export class OneShot {
    * Never retry a spent nonce on a write: the first delivery may already have executed it.
    * Callers supply replayable JSON bodies and retain their original abort/deadline signal. */
   private async fetchApi(url: string, init: RequestInit): Promise<Response> {
-    const proof = new Headers(init.headers).get('x-agent-proof');
+    let requestHeaders = init.headers;
+    let refreshState: ProofHeaders[typeof LOCAL_REFRESH_STATE];
+    if (requestHeaders && typeof requestHeaders === 'object' && !(requestHeaders instanceof Headers) && !Array.isArray(requestHeaders)) {
+      const tagged = requestHeaders as ProofHeaders;
+      if (LOCAL_REFRESH_STATE in tagged) {
+        refreshState = tagged[LOCAL_REFRESH_STATE];
+        // Strip the internal symbol before Headers/fetch construction, which rejects Symbol keys.
+        requestHeaders = Object.fromEntries(Object.entries(requestHeaders));
+      }
+    }
+    let proof = new Headers(requestHeaders).get('x-agent-proof');
+    let origin: string | undefined;
+    let sameOrigin = false;
+    try {
+      origin = new URL(this.baseUrl).origin;
+      sameOrigin = new URL(url).origin === origin;
+    } catch { sameOrigin = false; }
+    if (proof && !refreshState && !this._accessToken && sameOrigin) {
+      const parsed = OneShot.decodeProof(proof);
+      if (parsed?.issuedAt !== undefined) {
+        const ageSec = Math.floor(Date.now() / 1000) + this.proofClockOffsetSec - parsed.issuedAt;
+        if (ageSec > LOCAL_PROOF_MAX_AGE_SEC || ageSec < -LOCAL_PROOF_MAX_FUTURE_SEC) {
+          init.signal?.throwIfAborted();
+          const signing = this.signedReadHeaders(parsed.scope, undefined, {
+            signal: init.signal ?? undefined,
+            maxAttempts: 1,
+            optionalRefresh: true,
+          });
+          const refreshed = await (init.signal ? untilAborted(signing, init.signal) : signing);
+          init.signal?.throwIfAborted();
+          if (refreshed['x-agent-proof']) {
+            const freshHeaders = new Headers(requestHeaders);
+            freshHeaders.set('x-agent-proof', refreshed['x-agent-proof']);
+            requestHeaders = freshHeaders;
+            proof = refreshed['x-agent-proof'];
+          }
+        }
+      }
+    }
+    init.signal?.throwIfAborted();
     // Disable connection reuse where supported to prevent transport retries from replaying a single-use proof.
     // Browsers control their own pooling; only replayed reads can be safely retried there.
     const deliver = (headers: RequestInit['headers']) =>
-      fetch(url, proof ? { ...init, headers: OneShot.singleDelivery(headers), keepalive: false } : init);
-    const response = await deliver(init.headers);
+      fetch(url, proof
+        ? { ...init, headers: OneShot.singleDelivery(headers), keepalive: false }
+        : (headers === init.headers ? init : { ...init, headers }));
+    const response = await deliver(requestHeaders);
     if (response.status !== 401 || !proof || this._accessToken) return response;
-    const origin = new URL(this.baseUrl).origin;
-    if (new URL(url).origin !== origin || (response.url && new URL(response.url).origin !== origin)) return response;
+    if (!sameOrigin || (response.url && new URL(response.url).origin !== origin)) return response;
 
     let scope: string;
     let serverTime: number | undefined;
@@ -3054,21 +3161,34 @@ export class OneShot {
         if (typeof body.server_time !== 'number' || !Number.isSafeInteger(body.server_time) || body.server_time <= 0) return response;
         serverTime = body.server_time;
       }
-      const sent = JSON.parse(typeof Buffer !== 'undefined' ? Buffer.from(proof, 'base64').toString('utf-8') : atob(proof));
-      if (typeof sent.scope !== 'string') return response;
+      const sent = OneShot.decodeProof(proof);
+      if (!sent) return response;
       scope = sent.scope;
     } catch { return response; }
 
     init.signal?.throwIfAborted();
     if (serverTime !== undefined) this.proofClockOffsetSec = serverTime - Math.floor(Date.now() / 1000);
     // A signer that never answers must not outlive the caller's abort or deadline.
-    const signing = this.signedReadHeaders(scope);
+    const signing = this.signedReadHeaders(scope, undefined, {
+      signal: init.signal ?? undefined,
+      optionalRefresh: true,
+      skipLocalRefresh: refreshState === 'disabled',
+    });
     const refreshed = await (init.signal ? untilAborted(signing, init.signal) : signing);
     init.signal?.throwIfAborted();
     if (!refreshed['x-agent-proof']) return response;
-    const retryHeaders = new Headers(init.headers); // Keep the caller's headers intact.
+    const retryHeaders = new Headers(requestHeaders); // Keep the caller's headers intact.
     retryHeaders.set('x-agent-proof', refreshed['x-agent-proof']);
     return deliver(retryHeaders);
+  }
+
+  private static decodeProof(proof: string): { scope: string; issuedAt?: number } | undefined {
+    try {
+      const sent = JSON.parse(typeof Buffer !== 'undefined' ? Buffer.from(proof, 'base64').toString('utf-8') : atob(proof));
+      if (typeof sent?.scope !== 'string') return undefined;
+      const issuedAt = typeof sent.issuedAt === 'number' && Number.isFinite(sent.issuedAt) ? sent.issuedAt : undefined;
+      return { scope: sent.scope, issuedAt };
+    } catch { return undefined; }
   }
 
   /** The caller's headers plus `Connection: close`, in the caller's own shape (a plain record stays a record).
@@ -3109,7 +3229,7 @@ export class OneShot {
       try {
         response = await this.fetchApi(`${this.baseUrl}/v1/agents/me/budgets`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
+          headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write', undefined, { skipLocalRefresh: true })) },
           body: JSON.stringify(body),
         });
       } catch (err) {
@@ -3167,7 +3287,7 @@ export class OneShot {
       const hasBody = body !== undefined && method !== 'GET';
       // An approval or a policy must not change between the call and its delivery, so it is serialized before the signing wait.
       const snapshot = snapshotBody && hasBody ? JSON.stringify(body) : undefined;
-      const headers = await read(this.signedReadHeaders(scope));
+      const headers = await read(this.signedReadHeaders(scope, undefined, { signal: request?.signal }));
       request?.signal.throwIfAborted();
       const response = await read(this.fetchApi(`${this.baseUrl}${path}`, {
         method,
@@ -3488,7 +3608,7 @@ export class OneShot {
     const scope = deadlineScope(undefined, signed ? 10_000 : 5_000);
     try {
       return await abortable((async () => {
-        const headers = signed ? await this.signedReadHeaders() : undefined;
+        const headers = signed ? await this.signedReadHeaders('read', undefined, { signal: scope.signal }) : undefined;
         if (scope.signal.aborted) throw new OneShotError('Read deadline exceeded');
         const response = await this.fetchApi(`${this.baseUrl}${path}`, { headers, signal: scope.signal });
         if (!response.ok && !(allowDegraded && response.status === 503)) await this.failFromResponse('Reliability read failed', response);
@@ -3894,7 +4014,7 @@ export class OneShot {
       while (Date.now() < deadline) {
         if (signal?.aborted) throw new OneShotError('Operation cancelled');
         try {
-          const headers = await abortable(this.signedReadHeaders(), scope.signal);
+          const headers = await abortable(this.signedReadHeaders('read', undefined, { signal: scope.signal }), scope.signal);
           scope.signal.throwIfAborted();
           if (Date.now() >= deadline) return lastResult as T;
           const resp = await abortable(this.fetchApi(`${this.baseUrl}/v1/requests/${requestId}`, {
@@ -3948,7 +4068,7 @@ export class OneShot {
     }
 
     // Authenticate the upgrade with a short-lived, single-use proof; a wallet address alone proves nothing.
-    const authHeaders = await this.signedReadHeaders();
+    const authHeaders = await this.signedReadHeaders('read', undefined, { signal });
     const authParams = new URLSearchParams();
     if (authHeaders['x-agent-proof']) authParams.set('proof', authHeaders['x-agent-proof']);
 
@@ -4087,7 +4207,7 @@ export class OneShot {
 
       try {
         const resp = await this.fetchApi(`${this.baseUrl}/v1/requests/${requestId}`, {
-          headers: await this.signedReadHeaders(),
+          headers: await this.signedReadHeaders('read', undefined, { signal }),
           signal
         });
 
@@ -4220,11 +4340,14 @@ export class OneShot {
     const proofScope = /(?:^|\/v1\/tools\/)(lookup\/person-(profile|email|email-status|posts)|lookup\/place-permits|lookup\/company-(profile|private-raises|fund-holdings)|find\/(person|business)|web-read|search|physical-mail\/send|solve|predict)$/.test(endpoint)
       ? 'submit'
       : askedForProof ? 'read' : 'write';
+    const signedHeaders = askedForProof || !payment || unsignedStub || provenPayment
+      ? await this.signedReadHeaders(proofScope, undefined, { signal })
+      : undefined;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      ...this.headers(),
+      ...(signedHeaders ? {} : this.headers()),
       ...(extraHeaders ?? {}),
-      ...(askedForProof || !payment || unsignedStub || provenPayment ? await this.signedReadHeaders(proofScope) : {})
+      ...signedHeaders,
     };
     // 'required' is this SDK's own marker for "sign this leg"; never send it as a proof.
     if (headers['x-agent-proof'] === 'required') delete headers['x-agent-proof'];

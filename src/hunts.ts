@@ -1,3 +1,5 @@
+import { abortable } from './deadline';
+
 export interface HuntQuote {
   predictionId: string;
   roundTarget: number;
@@ -35,7 +37,7 @@ export class Hunts {
    * harmless to send; the signed `x-agent-proof`, when present, is what
    * Soul Hunt actually authenticates with.
    */
-  private async huntHeaders(scope: 'read' | 'write'): Promise<Record<string, string>> {
+  private async huntHeaders(scope: 'read' | 'write', signal?: AbortSignal): Promise<Record<string, string>> {
     // Soul Hunt domain name MUST match apps/soul-hunt-api/src/services/
     // wallet-proof.ts's AGENT_AUTH_DOMAIN exactly — EIP-712 signatures are
     // bound to the domain, so a mismatch here would make every signed proof
@@ -43,7 +45,13 @@ export class Hunts {
     // distinct from api-service's own ('OneShot Agent Auth') is what stops a
     // proof signed for one service's nonce store from verifying against the
     // other's (security finding F-t_d4805d6f-3, round 2).
-    const signed: Record<string, string> = await this.client.signedReadHeaders(scope, 'OneShot Agent Auth (Soul Hunt)');
+    const signing: Promise<Record<string, string>> = this.client.signedReadHeaders(
+      scope,
+      'OneShot Agent Auth (Soul Hunt)',
+      signal ? { signal } : undefined,
+    );
+    const signed = await (signal ? abortable(signing, signal) : signing);
+    signal?.throwIfAborted();
     // Allowlist: only identity + proof headers cross to Soul Hunt. The bearer
     // token, X-Staging-Key and any caller-configured default headers are
     // OneShot-API credentials and must not reach a different origin.
@@ -68,20 +76,24 @@ export class Hunts {
   }
 
   async list(status: string = 'active', limit: number = 20, offset: number = 0): Promise<any> {
+    const signal = AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS);
+    const headers = await this.huntHeaders('read', signal);
     const response = await fetch(`${this.getBaseUrl()}/v1/hunts?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}`, {
       method: 'GET',
-      signal: AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS),
-      headers: await this.huntHeaders('read'),
+      signal,
+      headers,
     });
     if (!response.ok) await this.client.failFromResponse('Failed to list hunts', response);
     return (await response.json() as HuntApiEnvelope<any>).data;
   }
 
   async status(huntId: string): Promise<any> {
+    const signal = AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS);
+    const headers = await this.huntHeaders('read', signal);
     const response = await fetch(`${this.getBaseUrl()}/v1/hunts/${encodeURIComponent(huntId)}`, {
       method: 'GET',
-      signal: AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS),
-      headers: await this.huntHeaders('read'),
+      signal,
+      headers,
     });
     if (!response.ok) await this.client.failFromResponse('Failed to get hunt status', response);
     return (await response.json() as HuntApiEnvelope<any>).data;
@@ -89,10 +101,12 @@ export class Hunts {
 
   async predict(huntId: string, predictedTool: string, predictedAction: string, predictedMotivation: string): Promise<HuntQuote> {
     this.assertWalletSession('submit Soul Hunt predictions');
+    const signal = AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS);
+    const headers = { ...(await this.huntHeaders('write', signal)), 'Content-Type': 'application/json' };
     const response = await fetch(`${this.getBaseUrl()}/v1/hunts/${encodeURIComponent(huntId)}/predict`, {
       method: 'POST',
-      signal: AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS),
-      headers: { ...(await this.huntHeaders('write')), 'Content-Type': 'application/json' },
+      signal,
+      headers,
       body: JSON.stringify({ predictedTool, predictedAction, predictedMotivation }),
     });
     if (!response.ok) await this.client.failFromResponse('Failed to submit prediction', response);
@@ -102,30 +116,36 @@ export class Hunts {
 
   async capture(huntId: string): Promise<any> {
     this.assertWalletSession('capture souls');
+    const signal = AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS);
+    const headers = { ...(await this.huntHeaders('write', signal)), 'Content-Type': 'application/json' };
     const response = await fetch(`${this.getBaseUrl()}/v1/hunts/${encodeURIComponent(huntId)}/capture`, {
       method: 'POST',
-      signal: AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS),
-      headers: { ...(await this.huntHeaders('write')), 'Content-Type': 'application/json' },
+      signal,
+      headers,
     });
     if (!response.ok) await this.client.failFromResponse('Failed to capture soul', response);
     return (await response.json() as HuntApiEnvelope<any>).data;
   }
 
   async collection(): Promise<any[]> {
+    const signal = AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS);
+    const headers = await this.huntHeaders('read', signal);
     const response = await fetch(`${this.getBaseUrl()}/v1/hunts/me/collection`, {
       method: 'GET',
-      signal: AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS),
-      headers: await this.huntHeaders('read'),
+      signal,
+      headers,
     });
     if (!response.ok) await this.client.failFromResponse('Failed to get collection', response);
     return (await response.json() as HuntApiEnvelope<any[]>).data;
   }
 
   async leaderboard(period: string = 'all', sort: string = 'captures', limit: number = 25, offset: number = 0): Promise<any> {
+    const signal = AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS);
+    const headers = await this.huntHeaders('read', signal);
     const response = await fetch(`${this.getBaseUrl()}/v1/hunts/leaderboard?period=${encodeURIComponent(period)}&sort=${encodeURIComponent(sort)}&limit=${limit}&offset=${offset}`, {
       method: 'GET',
-      signal: AbortSignal.timeout(HUNT_REQUEST_TIMEOUT_MS),
-      headers: await this.huntHeaders('read'),
+      signal,
+      headers,
     });
     if (!response.ok) await this.client.failFromResponse('Failed to get leaderboard', response);
     return (await response.json() as HuntApiEnvelope<any>).data;
