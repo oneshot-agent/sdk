@@ -1990,6 +1990,16 @@ export interface ComputeGoalResult {
   };
 }
 
+export interface CancelComputeGoalResult {
+  goal_id?: string;
+  status: string;
+  message?: string;
+  spent?: string;
+  refunded?: string;
+  /** Compatibility alias for `refunded`. */
+  remaining_budget?: string;
+}
+
 export type GoalStatus = 'active' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'awaiting_confirmation' | 'awaiting_connection' | 'awaiting_budget' | 'awaiting_tool' | 'awaiting_setup';
 
 export interface ComputeGoalClaimSource {

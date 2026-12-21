@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `budgets.perTransaction` is checked against the amount the wallet signs, which comes from the payment header, not only against the quote. `fundComputeGoal` and quoted calls made without `maxCost` (compute, voice, SMS, build, browser, commerce, quoted lookups) used to check the quote only, so a higher header amount would have been signed. A refused payment throws `BudgetExceededError` before anything is signed.
+- A priced 402 with no usable `PAYMENT-REQUIRED` header now throws `PaymentError` (`reason: 'missing_payment_requirements'`) before signing. It used to send a zero-value authorization, which the API rejects with an unclear error.
+
 ## 0.69.0 — 2026-12-16
 
 - `inboxList` takes `cursor` and `InboxListResult` adds `next_cursor`: follow it while `has_more` is true to read past the first 100 emails, each returned once (#4778).

@@ -127,6 +127,8 @@ function chainIdFromNetwork(network: string | undefined): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 const USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+/** Default requirements built when a 402 carried no usable PAYMENT-REQUIRED header; their '0' amount is a placeholder, not a price. */
+const MISSING_REQUIREMENTS = new WeakSet<object>();
 
 // Reserve signed-but-unsettled payments against balanceOf so delayed settlement cannot overspend USDC.
 /** One balanceOf read per paid call, deduped within roughly one Base block. */
@@ -189,7 +191,7 @@ import type {
   Receipt, ReceiptsListResult, UnifiedBalance, CreditsTopUpResult, ComputeSchedule, ComputeOptions, ComputeGoalScope, ComputeScopeUse, ComputeScopePrice,
   ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
   ComputeGoalClaim, ComputeGoalClaimSource,
-  ComputeBudgetStatus,
+  ComputeBudgetStatus, CancelComputeGoalResult,
   TaskPushNotificationConfig, CreateTaskPushNotificationConfigOptions, ListTaskPushNotificationConfigsOptions, TaskPushNotificationConfigList,
   DomainPoolEntry, DomainPoolListResult, DomainPoolStatusResult,
   AgentBudgetConfig, AgentBudgetStatus, AccessTokenCreated, AccessTokenInfo,
@@ -2455,15 +2457,19 @@ export class OneShot {
   }
 
   /**
-   * Cancel a compute goal. Remaining budget will be credited.
+   * Cancel a compute goal. Pending settlements and already-ended goals have no refund amount.
    *
    * @example
    * ```typescript
    * const result = await agent.cancelComputeGoal('goal_01HX...');
-   * console.log(`Cancelled. Remaining: $${result.remaining_budget}`);
+   * if (result.refunded !== undefined) {
+   *   console.log(`Refunded: $${result.refunded}`);
+   * } else {
+   *   console.log(result.message ?? result.status);
+   * }
    * ```
    */
-  async cancelComputeGoal(goalId: string, reason?: string): Promise<{ goal_id?: string; status: string; remaining_budget?: string; message?: string }> {
+  async cancelComputeGoal(goalId: string, reason?: string): Promise<CancelComputeGoalResult> {
     const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
@@ -2482,8 +2488,8 @@ export class OneShot {
       throw new ToolError('Failed to cancel compute goal', response.status, await response.text(), response.headers.get('retry-after'));
     }
 
-    const json = await response.json() as { data: { goal_id: string; status: string; remaining_budget: string } };
-    return json.data;
+    const { data } = await response.json() as { data: CancelComputeGoalResult };
+    return typeof data.refunded === 'string' ? { ...data, remaining_budget: data.refunded } : data;
   }
 
   /**
@@ -2753,7 +2759,6 @@ export class OneShot {
     // No quote id on this route: the 402 header carries the exact requirement.
     const { accepted, resource, extensions } = this.parsePaymentRequired(quoteResp.headers.get("payment-required"));
     paymentInfo.amount = this.chargeAmount(accepted, quoteData.payment_request.amount);
-    this.assertWithinBudget(paymentInfo.amount);
     const signed = await this.signPaymentAuthorization(paymentInfo, accepted, resource, extensions);
     const resp = await this.makePaidRequest(signed, path, payload);
     if (!resp.ok) {
@@ -3388,8 +3393,6 @@ export class OneShot {
   }
 
   /** Ask the API to enforce the caller's cap before payment, in addition to the local quote check. */
-  /** Resolve decimal USDC from the authoritative PAYMENT-REQUIRED header (atomic units);
-   * fall back to the legacy body only when the header is missing or unparseable. */
   /** A 402 on the paid retry is a payment rejection, not a quote; expose its cause as PaymentError. */
   private async failFromResponse(message: string, response: Response): Promise<never> {
     const text = await response.text();
@@ -3575,7 +3578,19 @@ export class OneShot {
     );
   }
 
+  /** Decimal USDC to sign, from the authoritative PAYMENT-REQUIRED header (atomic units); the legacy body
+   * is used only when the header's amount is unparseable. Without a usable header there is no payee, so
+   * only a zero (credits-covered) charge may proceed. */
   private chargeAmount(accepted: { amount?: string }, bodyAmount?: string): string {
+    if (MISSING_REQUIREMENTS.has(accepted)) {
+      if (bodyAmount != null && parseFloat(bodyAmount) > 0) {
+        throw new PaymentError(
+          `The server asked for $${bodyAmount} but sent no PAYMENT-REQUIRED header; refusing to sign`,
+          'missing_payment_requirements', undefined, { amount: bodyAmount },
+        );
+      }
+      return '0';
+    }
     if (accepted?.amount == null || !/^\d+$/.test(String(accepted.amount))) {
       return bodyAmount ?? '0';
     }
@@ -3740,7 +3755,6 @@ export class OneShot {
         this.log(`Payment required: ${paymentInfo.amount} USDC`);
 
         this.assertWithinMaxCost(paymentInfo.amount, maxCost);
-        this.assertWithinBudget(paymentInfo.amount);
         this.checkAbortBeforePayment(signal);
         context.phase = 'payment';
         const signed = await this.signPaymentAuthorization(paymentInfo, accepted, resource, extensions);
@@ -4566,7 +4580,7 @@ export class OneShot {
         this.log('Failed to parse PAYMENT-REQUIRED header, using defaults');
       }
     }
-    return {
+    const fallback = {
       accepted: {
         scheme: 'exact',
         network: `eip155:${CHAIN_ID}`,
@@ -4577,6 +4591,8 @@ export class OneShot {
         extra: { name: 'USD Coin', version: '2' },
       },
     };
+    MISSING_REQUIREMENTS.add(fallback.accepted);
+    return fallback;
   }
 
   /**
@@ -4612,6 +4628,9 @@ export class OneShot {
     resource?: { url: string; description?: string; mimeType?: string },
     extensions?: Record<string, unknown>,
   ): Promise<SignedPayment> {
+    // Every payment is signed here, so the per-transaction cap is checked against the amount actually
+    // signed, not only the quote: the header can resolve to a different charge.
+    this.assertWithinBudget(paymentInfo.amount);
     // Credits may cover the full cost - send a zero-cost authorization so the server
     // always receives a payment-signature header (avoids 402 from x402 SDK).
     if (parseFloat(paymentInfo.amount) === 0) {
