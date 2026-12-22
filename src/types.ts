@@ -575,6 +575,8 @@ export interface SmsInboxOptions {
   limit?: number;
   /** Filter by sender phone number */
   from?: string;
+  /** Opaque next_cursor from the previous page; repeat the same filters. */
+  cursor?: string;
 }
 
 
@@ -1247,6 +1249,8 @@ export interface SmsInboxMessage {
 export interface SmsInboxResult {
   messages: SmsInboxMessage[];
   count: number;
+  has_more: boolean;
+  next_cursor: string | null;
 }
 
 
@@ -1365,11 +1369,15 @@ export interface NotificationsListOptions {
   unread?: boolean;
   /** Maximum number of notifications to return (default: 50, max: 100) */
   limit?: number;
+  /** Opaque next_cursor from the previous page. Keep the same filters. */
+  cursor?: string;
 }
 
 export interface NotificationsResult {
   notifications: Notification[];
   count: number;
+  /** Null on the last page. */
+  next_cursor: string | null;
 }
 
 
@@ -2070,6 +2078,29 @@ export interface ComputeGoalStatus {
  * status before settlement. Throws/rejections are ignored; promises aren't awaited.
  */
 export type ComputeStatusUpdateFn = (status: ComputeGoalStatus['status'], goalId: string) => void;
+
+export interface ComputeGoalSummary {
+  id: string;
+  status: GoalStatus;
+  name: string;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface ComputeGoalListOptions {
+  /** Goals per page, 1 to 100 (default 20). */
+  limit?: number;
+  /** Opaque `next_cursor` from the preceding page. */
+  cursor?: string;
+  signal?: AbortSignal;
+}
+
+export interface ComputeGoalPage {
+  goals: ComputeGoalSummary[];
+  /** Pass back as `cursor` for the next page; null on the last one. */
+  next_cursor: string | null;
+  limit: number;
+}
 
 /** One thing a goal's task produced: a file a sandbox task left, or a tool result too large for the task row. */
 export interface ComputeOutput {

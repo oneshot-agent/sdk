@@ -52,7 +52,7 @@ import { Approvals, ActionPolicies } from './approvals';
 // Keep receipt on its subpath: node:crypto breaks browser bundles, and providerCost is not public.
 
 // Keep in sync with package.json `version`. Guarded by version.test.ts.
-const SDK_VERSION = '0.69.0';
+const SDK_VERSION = '0.70.0';
 
 /** Shared state between the WebSocket and HTTP branches of one job wait. */
 interface JobWaitState {
@@ -189,7 +189,7 @@ import type {
   BuildQuote, BuildResult, BrowserTaskOptions, BrowserProfile, BrowserProfileCreateOptions, BrowserProfileSetup, BrowserQuote,
   BrowserResult, UpdateBuildOptions, RefineBuildOptions, SpendCategory, SpendBreakdown, RoCSResult, RoCSByGoalResult,
   Receipt, ReceiptsListResult, UnifiedBalance, CreditsTopUpResult, ComputeSchedule, ComputeOptions, ComputeGoalScope, ComputeScopeUse, ComputeScopePrice,
-  ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
+  ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeGoalListOptions, ComputeGoalPage, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
   ComputeGoalClaim, ComputeGoalClaimSource,
   ComputeBudgetStatus, CancelComputeGoalResult,
   TaskPushNotificationConfig, CreateTaskPushNotificationConfigOptions, ListTaskPushNotificationConfigsOptions, TaskPushNotificationConfigList,
@@ -1592,10 +1592,14 @@ export class OneShot {
    * ```
    */
   async smsInboxList(options: SmsInboxOptions = {}): Promise<SmsInboxResult> {
+    if (options.cursor !== undefined && typeof options.cursor !== 'string') {
+      throw new ValidationError('cursor must be a string', 'cursor');
+    }
     const qs = this.buildQuery({
       since: options.since || undefined,
       limit: options.limit || undefined,
       from: options.from || undefined,
+      cursor: options.cursor,
     });
     const response = await this.fetchApi(`${this.baseUrl}/v1/tools/sms/inbox${qs ? `?${qs}` : ''}`, {
       headers: await this.signedReadHeaders()
@@ -1911,17 +1915,22 @@ export class OneShot {
    *
    * @example
    * ```typescript
-   * // Get all notifications
-   * const all = await agent.notifications();
+   * // Fetch the newest page, then the next if available
+   * const first = await agent.notifications();
+   * if (first.next_cursor) await agent.notifications({ cursor: first.next_cursor });
    *
    * // Get only unread notifications
    * const unread = await agent.notifications({ unread: true });
    * ```
    */
   async notifications(options: NotificationsListOptions = {}): Promise<NotificationsResult> {
+    if (options.cursor !== undefined && typeof options.cursor !== 'string') {
+      throw new ValidationError('cursor must be a string', 'cursor');
+    }
     const qs = this.buildQuery({
       unread: options.unread ? 'true' : undefined,
       limit: options.limit || undefined,
+      cursor: options.cursor,
     });
     const response = await this.fetchApi(`${this.baseUrl}/v1/tools/notifications${qs ? `?${qs}` : ''}`, {
       headers: await this.signedReadHeaders()
@@ -1931,7 +1940,7 @@ export class OneShot {
       throw new ToolError('Failed to list notifications', response.status, await response.text(), response.headers.get('retry-after'));
     }
     type WireNotification = Omit<Notification, 'agentId' | 'createdAt'> & { agent_id: string; created_at: string };
-    const result = await response.json() as { notifications: WireNotification[]; count: number };
+    const result = await response.json() as Omit<NotificationsResult, 'notifications'> & { notifications: WireNotification[] };
     return {
       ...result,
       notifications: result.notifications.map(notification => ({
@@ -2163,6 +2172,37 @@ export class OneShot {
 
     const json = await response.json() as { data: ComputeGoalStatus };
     return json.data;
+  }
+
+  /** List your compute goals, newest first, cursor-paginated (1 to 100 per page, default 20). */
+  async listComputeGoals(options: ComputeGoalListOptions = {}): Promise<ComputeGoalPage> {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set('limit', String(options.limit));
+    if (options.cursor !== undefined) query.set('cursor', options.cursor);
+    const qs = query.toString();
+    options.signal?.throwIfAborted();
+    const signing = this.signedReadHeaders('read', undefined, { signal: options.signal });
+    const headers = await (options.signal ? untilAborted(signing, options.signal) : signing);
+    const response = await this.fetchApi(`${this.baseUrl}/v1/compute${qs ? `?${qs}` : ''}`, {
+      headers,
+      signal: options.signal,
+    });
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => {
+        options.signal?.throwIfAborted();
+        return 'Response body unavailable';
+      });
+      throw new ToolError('Failed to list compute goals', response.status, body, response.headers.get('retry-after'));
+    }
+
+    const json = await response.json() as { data?: ComputeGoalPage } & Partial<ComputeGoalPage>;
+    const page = (json && typeof json === 'object' && 'data' in json && json.data ? json.data : json) as ComputeGoalPage;
+    return {
+      goals: page.goals,
+      next_cursor: page.next_cursor ?? null,
+      limit: page.limit,
+    };
   }
 
   /** Observe an existing platform A2A task on one bounded SSE connection.
@@ -3916,7 +3956,7 @@ export class OneShot {
     );
   }
 
-  private unwrapJobResult(job: Record<string, unknown>): unknown {
+  private unwrapJobResult(job: Record<string, unknown>, fallback?: unknown): unknown {
     const result = job.result ?? job;
     if (result && typeof result === 'object' && !Array.isArray(result)) {
       const value = { ...result } as Record<string, unknown>;
@@ -3924,6 +3964,15 @@ export class OneShot {
         if (field in job) value[field] = job[field];
       }
       if (typeof job.workbook_url === 'string' && job.workbook_url) value.workbook_url = job.workbook_url;
+      const prior = fallback && typeof fallback === 'object' && !Array.isArray(fallback)
+        ? fallback as Record<string, unknown>
+        : undefined;
+      const requestId = job.request_id || prior?.request_id;
+      const receiptId = job.receipt_id || prior?.receipt_id;
+      const settlementStatus = job.settlement_status || prior?.settlement_status;
+      if (requestId && !('request_id' in value)) value.request_id = requestId;
+      if (receiptId && !value.receipt_id) value.receipt_id = receiptId;
+      if (settlementStatus && !value.settlement_status) value.settlement_status = settlementStatus;
       return value;
     }
     return result;
@@ -4043,7 +4092,7 @@ export class OneShot {
           const job = await abortable(resp.json(), scope.signal) as Record<string, unknown>;
           scope.signal.throwIfAborted();
           if (Date.now() >= deadline) return lastResult as T;
-          lastResult = this.unwrapJobResult(job) as T;
+          lastResult = this.unwrapJobResult(job, lastResult) as T;
           if (!this._isPhonesPending(lastResult)) {
             return lastResult;
           }
@@ -4150,11 +4199,7 @@ export class OneShot {
               cleanup();
               wait.via = 'ws';
               wait.resultTool = typeof msg.result_tool === 'string' ? msg.result_tool : undefined;
-              const result = this.unwrapJobResult(msg) as Record<string, unknown>;
-              if (msg.request_id && typeof result === 'object' && result !== null && !('request_id' in result)) {
-                result.request_id = msg.request_id;
-              }
-              resolve(result as T);
+              resolve(this.unwrapJobResult(msg) as T);
             });
           } else if (msg.status === 'failed') {
             settle(() => {
@@ -4241,15 +4286,7 @@ export class OneShot {
         if (job.status === 'completed') {
           this.log('Job completed');
           if (wait) { wait.via = 'http'; wait.resultTool = typeof job.result_tool === 'string' ? job.result_tool : undefined; }
-          const result = this.unwrapJobResult(job) as Record<string, unknown>;
-          if (job.request_id && typeof result === 'object' && result !== null && !('request_id' in result)) {
-            result.request_id = job.request_id;
-          }
-          if (result && typeof result === 'object' && !Array.isArray(result)) {
-            if (job.receipt_id && !result.receipt_id) result.receipt_id = job.receipt_id;
-            if (job.settlement_status && !result.settlement_status) result.settlement_status = job.settlement_status;
-          }
-          return result as T;
+          return this.unwrapJobResult(job) as T;
         }
 
         if (job.status === 'failed') {

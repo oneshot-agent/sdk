@@ -1,8 +1,6 @@
 # @oneshot-agent/sdk
 
-Your agent can think. This lets it act: send email, make calls, research,
-buy, build sites. It pays per action, gets a signed receipt, and spends
-nothing you did not allow. [Live calling and speech](LIVE_CALLING.md): `voiceSession` accepts `ai_opener`; `takeoverVoiceSession(id)` removes it.
+Your agent can think. This lets it act: send email, make calls, research, buy, build sites. It pays per action, gets a signed receipt, and spends nothing you did not allow. [Live calling and speech](LIVE_CALLING.md): `voiceSession` accepts `ai_opener`; `takeoverVoiceSession(id)` removes it.
 
 ## Install
 
@@ -55,9 +53,21 @@ The platform `/a2a/rpc` subscription uses the client's read proof or access toke
 | [Connected systems](https://docs.oneshotagent.com/api-reference/connections/overview) | `listConnections`, then `route('POST', '/v1/tools/ledger/invoices', { paid: true, body: { connection_id } })` for each read |
 | [LinkedIn](https://docs.oneshotagent.com/api-reference/linkedin/overview) | `linkedinConnect` `linkedinInvite` `linkedinWithdrawInvitation` `linkedinMessage` `linkedinReply` `reconnectLinkedInAccount` and more |
 | [Build](https://docs.oneshotagent.com/api-reference/build/create) | `build` `updateBuild` |
-| [Goals](https://docs.oneshotagent.com/api-reference/compute/create) | `compute` `waitForComputeGoal` `getComputeGoal` `getComputeTasks` `getComputeOutputs` `getComputeOutputsPage` `getComputeOutput` `respondToComputeTask` `pauseComputeGoal` `resumeComputeGoal` `cancelComputeGoal` `fundComputeGoal` `createTaskPushNotificationConfig` `getTaskPushNotificationConfig` `listTaskPushNotificationConfigs` `deleteTaskPushNotificationConfig` |
+| [Goals](https://docs.oneshotagent.com/api-reference/compute/create) | `compute` `listComputeGoals` `waitForComputeGoal` `getComputeGoal` `getComputeTasks` `getComputeOutputs` `getComputeOutputsPage` `getComputeOutput` `respondToComputeTask` `pauseComputeGoal` `resumeComputeGoal` `cancelComputeGoal` `fundComputeGoal` `createTaskPushNotificationConfig` `getTaskPushNotificationConfig` `listTaskPushNotificationConfigs` `deleteTaskPushNotificationConfig` |
 | [Money and receipts](https://docs.oneshotagent.com/api-reference/analytics/overview) | `getBalance` `getUnifiedBalance` `budgets` `topUpCredits` `spendBreakdown` `rocs` `receiptsList` `tagReceiptValue` |
 | Anything else | `tool(name, input)` for any tool, `route(method, path, { params, query, body, paid })` for any declared route |
+
+**SMS inbox.** Start with `let page = await agent.smsInboxList({ limit: 100 })` (newest first, default 50, maximum 100). Process `page.messages` on each page. While `page.has_more`, call `page = await agent.smsInboxList({ limit: 100, cursor: page.next_cursor! })`. Repeat any `from` and `since` filters unchanged. The last `next_cursor` is `null`.
+
+**Goal listing.** `listComputeGoals({ limit, cursor })` returns `{ goals, next_cursor, limit }` (newest first; `limit` 1–100, default 20) to rediscover your goals after a restart:
+```typescript
+let cursor: string | undefined;
+do {
+  const page = await agent.listComputeGoals({ limit: 20, cursor });
+  for (const g of page.goals) console.log(g.id, g.status, g.name);
+  cursor = page.next_cursor ?? undefined;
+} while (cursor);
+```
 
 **Output pagination.** `getComputeOutputs(goalId)` returns the first page as an array. `getComputeOutputsPage(goalId, { limit, cursor })` returns `{ outputs, next_cursor }`: process `outputs`, then pass the opaque `next_cursor` back unchanged until it is `null`. Omit `cursor` initially; `limit` defaults to 100 (1–500). `getComputeOutput(goalId, key)` reads individual content. [Traversal example](https://docs.oneshotagent.com/api-reference/compute/outputs).
 
@@ -187,19 +197,9 @@ await agent.deleteTaskPushNotificationConfig(goalId, hookId); // deleting drops 
 - **Phone lookup** is off by default. `includePhone: true` is charged for each person you ask for (the search `limit`), found or not; a failed job is refunded. `waitForPhones: true` waits for numbers still arriving. It never buys any. Check `phones_pending`. [Price](https://docs.oneshotagent.com/pricing).
 - **Stored records.** A person, company or business record looked up recently may come from OneShot's store of earlier lookups (profiles, dossiers, social accounts, email finds, company profiles and resolves up to 30 days old; email status and searches 7 days; posts, articles, followers and interests 3 days), at the same price. The result says `cached` and `fetched_at`; `fresh: true` on any person, company or business method asks again and refreshes the copy.
 - **Account login.** `startBrowserProfileSetup` returns a `setup_url`. It opens once and expires in 10 minutes. Give it only to the account's owner, never open it yourself, keep it out of logs and prompts. Poll `getBrowserProfileSetup` until `completed_at` is set. You get cookie names back, never values. [Details](https://docs.oneshotagent.com/api-reference/browser/profiles).
-- **LinkedIn.** Invitations are capped at 25 per account per UTC day;
-  withdrawing one does not give the slot back. Use OneShot's `invitation_id`.
-  A session that expired comes back with `reconnectLinkedInAccount`; a deleted
-  account throws `LinkedInConnectRequiredError` and needs `linkedinConnect` again.
-  Reuse your idempotency key on retries. [Details](https://docs.oneshotagent.com/api-reference/linkedin/overview).
-- **Connected systems.** The reads of your accounting, CRM, tax, shipping and spend
-  systems have no typed method: call them with `route('POST', <path>, { paid: true, body })`.
-  Each takes `connection_id`; `listConnections()` lists the agent's connections, pick one by
-  `system` and `account_label`. Another agent's connection is refused before payment.
-  [Details](https://docs.oneshotagent.com/api-reference/connections/overview).
-- **Physical mail.** U.S. letters and postcards. Look at the proof and the price,
-  then approve each quote yourself. Nothing approves it for you. Persist the
-  `idempotencyKey` before `send`. [Details](https://docs.oneshotagent.com/api-reference/physical-mail/overview).
+- **LinkedIn.** Invitations are capped at 25 per account per UTC day; withdrawing one does not give the slot back. Use OneShot's `invitation_id`. A session that expired comes back with `reconnectLinkedInAccount`; a deleted account throws `LinkedInConnectRequiredError` and needs `linkedinConnect` again. Reuse your idempotency key on retries. [Details](https://docs.oneshotagent.com/api-reference/linkedin/overview).
+- **Connected systems.** The reads of your accounting, CRM, tax, shipping and spend systems have no typed method: call them with `route('POST', <path>, { paid: true, body })`. Each takes `connection_id`; `listConnections()` lists the agent's connections, pick one by `system` and `account_label`. Another agent's connection is refused before payment. [Details](https://docs.oneshotagent.com/api-reference/connections/overview).
+- **Physical mail.** U.S. letters and postcards. Look at the proof and the price, then approve each quote yourself. Nothing approves it for you. Persist the `idempotencyKey` before `send`. [Details](https://docs.oneshotagent.com/api-reference/physical-mail/overview).
 
 ## Links
 

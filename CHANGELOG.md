@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.70.0 — 2026-12-22
 
+- `smsInboxList` accepts `cursor` and returns `has_more` and `next_cursor` for reading older texts (#4864).
+- Add `listComputeGoals({ limit, cursor })` over `GET /v1/compute`, returning `{ goals, next_cursor, limit }` (`ComputeGoalPage` and `ComputeGoalSummary`) so clients can rediscover their compute goals after restarting (#4859).
 - `budgets.perTransaction` is checked against the amount the wallet signs, which comes from the payment header, not only against the quote. `fundComputeGoal` and quoted calls made without `maxCost` (compute, voice, SMS, build, browser, commerce, quoted lookups) used to check the quote only, so a higher header amount would have been signed. A refused payment throws `BudgetExceededError` before anything is signed.
 - A priced 402 with no usable `PAYMENT-REQUIRED` header now throws `PaymentError` (`reason: 'missing_payment_requirements'`) before signing. It used to send a zero-value authorization, which the API rejects with an unclear error.
 
