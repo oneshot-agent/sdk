@@ -1,7 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add `sendComputeEvent` and `sendComputeEvents` to submit goal events and inspect partial batch refusals without polling (#4889).
+- `cancelComputeCases` cancels one batch by keys, states or key prefix without stopping the goal. Pass `next_cursor` explicitly to continue (#4885).
+
 ## 0.70.0 — 2026-12-22
 
+- Add `uploadComputeDocument(bytes, mime)` and `deleteComputeDocument(documentId)` over `POST /v1/compute/documents` and `DELETE /v1/compute/documents/{id}`. An upload sends the raw PDF, PNG or JPEG bytes with their Content-Type and returns `{ document_id, mime, pages, sha256, expires_at }` (`ComputeDocument`) for `params.document_extraction.documents` or a contract template. A refusal throws `ToolError` with the status and body (#4890).
 - `smsInboxList` accepts `cursor` and returns `has_more` and `next_cursor` for reading older texts (#4864).
 - Add `listComputeGoals({ limit, cursor })` over `GET /v1/compute`, returning `{ goals, next_cursor, limit }` (`ComputeGoalPage` and `ComputeGoalSummary`) so clients can rediscover their compute goals after restarting (#4859).
 - `budgets.perTransaction` is checked against the amount the wallet signs, which comes from the payment header, not only against the quote. `fundComputeGoal` and quoted calls made without `maxCost` (compute, voice, SMS, build, browser, commerce, quoted lookups) used to check the quote only, so a higher header amount would have been signed. A refused payment throws `BudgetExceededError` before anything is signed.

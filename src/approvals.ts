@@ -52,6 +52,11 @@ export interface Approval {
   created_at: string;
 }
 
+export interface ApprovalPage {
+  approvals: Approval[];
+  next_cursor: string | null;
+}
+
 export interface CreateApprovalOptions {
   /** What the human is deciding, in one line. */
   action_summary: string;
@@ -118,12 +123,17 @@ export class Approvals {
   }
 
   async list(options: { status?: ApprovalStatus; limit?: number } = {}): Promise<Approval[]> {
+    return (await this.listPage(options)).approvals;
+  }
+
+  async listPage(options: { status?: ApprovalStatus; limit?: number; cursor?: string } = {}): Promise<ApprovalPage> {
     const qs = new URLSearchParams();
     if (options.status) qs.set('status', options.status);
     if (options.limit) qs.set('limit', String(options.limit));
+    if (options.cursor !== undefined) qs.set('cursor', options.cursor);
     const q = qs.toString();
-    const data = await this.request<{ approvals: Approval[] }>(`/v1/approvals${q ? `?${q}` : ''}`, 'GET');
-    return data.approvals;
+    const data = await this.request<ApprovalPage>(`/v1/approvals${q ? `?${q}` : ''}`, 'GET');
+    return { approvals: data.approvals, next_cursor: data.next_cursor ?? null };
   }
 
   /** Withdraw a pending approval. */

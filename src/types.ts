@@ -1095,6 +1095,7 @@ export interface InboxEmail extends UntrustedContent {
     content_type: string;
     size: number;
     content?: string;
+    download_url?: string;
   }>;
 }
 
@@ -1346,8 +1347,9 @@ export interface InboundCall {
 
 export interface InboundCallsOptions {
   limit?: number;
-  /** ISO timestamp; returns calls created before it (for paging). */
+  /** ISO timestamp; returns calls created before it. */
   before?: string;
+  cursor?: string;
   phone_number_id?: string;
   include_transcript?: boolean;
 }
@@ -1998,6 +2000,27 @@ export interface ComputeGoalResult {
   };
 }
 
+export interface ComputeEvent {
+  event_id: string;
+  task: string;
+  case_key?: string;
+  facts?: Record<string, unknown>;
+  budget_usdc?: number;
+  step_limit?: number;
+}
+
+export interface ComputeEventResult {
+  target: 'case' | 'root';
+  case_key: string | null;
+  outcome: 'created' | 'already_open' | 'reopened' | 'sent_to_root';
+}
+
+export interface ComputeEventsResult {
+  accepted: number;
+  outcomes: Record<string, number>;
+  refused: Array<{ event_id: string; reason: string }>;
+}
+
 export interface CancelComputeGoalResult {
   goal_id?: string;
   status: string;
@@ -2006,6 +2029,30 @@ export interface CancelComputeGoalResult {
   refunded?: string;
   /** Compatibility alias for `refunded`. */
   remaining_budget?: string;
+}
+
+export interface CancelComputeCasesOptions {
+  keys?: string[];
+  states?: string[];
+  key_prefix?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface CancelComputeCasesResult {
+  goal_id: string;
+  cancelled: Array<{ key: string; was: string; refunded_usdc: string }>;
+  refunded_usdc: string;
+  skipped: number;
+  next_cursor: string | null;
+}
+
+export interface StopComputeGoalResult {
+  goal_id: string;
+  status: string;
+  stop_now: boolean;
+  run_count: number;
+  child_goals_paused: number;
 }
 
 export type GoalStatus = 'active' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'awaiting_confirmation' | 'awaiting_connection' | 'awaiting_budget' | 'awaiting_tool' | 'awaiting_setup';
@@ -2079,6 +2126,19 @@ export interface ComputeGoalStatus {
  */
 export type ComputeStatusUpdateFn = (status: ComputeGoalStatus['status'], goalId: string) => void;
 
+export type ComputeDocumentMime = 'application/pdf' | 'image/png' | 'image/jpeg';
+
+/** Returned by `uploadComputeDocument`. */
+export interface ComputeDocument {
+  /** Pass in `params.document_extraction.documents`, or as a contract draft's `template.document_id`. */
+  document_id: string;
+  mime: ComputeDocumentMime;
+  pages: number;
+  sha256: string;
+  /** ISO 8601. Upload again after this if a goal still needs the document. */
+  expires_at: string;
+}
+
 export interface ComputeGoalSummary {
   id: string;
   status: GoalStatus;
@@ -2100,6 +2160,103 @@ export interface ComputeGoalPage {
   /** Pass back as `cursor` for the next page; null on the last one. */
   next_cursor: string | null;
   limit: number;
+}
+
+export interface ComputeCaseListOptions {
+  state?: string;
+  limit?: number;
+  offset?: number;
+  cursor?: string;
+}
+
+type CaseInputs = Record<string, string | number | boolean>;
+
+interface ComputeCaseRecord {
+  key: string;
+  session_id: string;
+  task: string;
+  state: string;
+  owner: string | null;
+  next_action: string | null;
+  due_date: string | null;
+  evidence: string[];
+  status: 'pending' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
+  actual_usdc: number | null;
+  value?: number | null;
+  opened_at: string;
+  updated_at: string;
+  ended_at: string | null;
+  age_seconds: number;
+  facts: Record<string, unknown> | null;
+  outputs: Record<string, string | string[] | Record<string, string | number | boolean | null>>;
+  priority_reason: string | null;
+  recorded: CaseInputs;
+  last_event: {
+    action: string;
+    label: string;
+    by: { kind: 'person'; name: string | null; email: string | null };
+    at: string;
+    inputs: CaseInputs;
+    note: string | null;
+  } | null;
+  timezone: string | null;
+  country: string | null;
+  wait_until: string | null;
+}
+
+export interface ComputeCase extends ComputeCaseRecord {
+  parent_id: string | null;
+  depth: number;
+  budget_usdc: string | null;
+  held_usdc: string;
+  spent_usdc: string;
+  step_limit: number | null;
+}
+
+export interface ComputeCasePage {
+  cases: ComputeCase[];
+  page: { total: number; limit: number; offset: number; next_cursor: string | null };
+  counts: Record<string, number>;
+}
+
+export interface ComputeCaseDetail extends ComputeCaseRecord {
+  result: unknown;
+  decisions: Array<{
+    ask_id: string;
+    kind: 'answer' | 'approval';
+    outcome: 'answered' | 'approved' | 'denied';
+    who: string;
+    address: string;
+    when: string;
+    via: 'reply' | 'link';
+    source: string;
+    text: string | null;
+    shown: unknown;
+    shown_hash: string | null;
+  }>;
+  asks: Array<{
+    id: string;
+    kind: string;
+    channel: string;
+    person: string;
+    address: string;
+    question: string;
+    status: string;
+    chases: number;
+    deadline_at: string;
+    escalated_at: string | null;
+    decided_at: string | null;
+    decided_via: string | null;
+  }>;
+  deliveries: Array<{
+    id: string;
+    status: string;
+    attempts: number;
+    last_error: string | null;
+    last_status: number | null;
+    next_attempt_at: string | null;
+    delivered_at: string | null;
+  }>;
 }
 
 /** One thing a goal's task produced: a file a sandbox task left, or a tool result too large for the task row. */

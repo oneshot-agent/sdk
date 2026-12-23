@@ -189,9 +189,11 @@ import type {
   BuildQuote, BuildResult, BrowserTaskOptions, BrowserProfile, BrowserProfileCreateOptions, BrowserProfileSetup, BrowserQuote,
   BrowserResult, UpdateBuildOptions, RefineBuildOptions, SpendCategory, SpendBreakdown, RoCSResult, RoCSByGoalResult,
   Receipt, ReceiptsListResult, UnifiedBalance, CreditsTopUpResult, ComputeSchedule, ComputeOptions, ComputeGoalScope, ComputeScopeUse, ComputeScopePrice,
-  ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeGoalListOptions, ComputeGoalPage, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
+  ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeGoalListOptions, ComputeGoalPage, ComputeDocument, ComputeDocumentMime, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
+  ComputeCaseListOptions, ComputeCasePage, ComputeCaseDetail,
   ComputeGoalClaim, ComputeGoalClaimSource,
-  ComputeBudgetStatus, CancelComputeGoalResult,
+  ComputeBudgetStatus, CancelComputeGoalResult, CancelComputeCasesOptions, CancelComputeCasesResult, StopComputeGoalResult,
+  ComputeEvent, ComputeEventResult, ComputeEventsResult,
   TaskPushNotificationConfig, CreateTaskPushNotificationConfigOptions, ListTaskPushNotificationConfigsOptions, TaskPushNotificationConfigList,
   DomainPoolEntry, DomainPoolListResult, DomainPoolStatusResult,
   AgentBudgetConfig, AgentBudgetStatus, AccessTokenCreated, AccessTokenInfo,
@@ -1761,14 +1763,19 @@ export class OneShot {
    *
    * @example
    * ```typescript
-   * const { calls } = await agent.inboundCalls({ limit: 20 });
+   * const { calls, next_cursor } = await agent.inboundCalls({ limit: 20 });
    * for (const c of calls) console.log(c.from, c.summary);
+   * if (next_cursor) await agent.inboundCalls({ limit: 20, cursor: next_cursor });
    * ```
    */
-  async inboundCalls(options: InboundCallsOptions = {}): Promise<{ calls: InboundCall[] }> {
+  async inboundCalls(options: InboundCallsOptions = {}): Promise<{ calls: InboundCall[]; next_cursor: string | null }> {
+    if (options.cursor !== undefined && typeof options.cursor !== 'string') {
+      throw new ValidationError('cursor must be a string', 'cursor');
+    }
     const qs = this.buildQuery({
       limit: options.limit || undefined,
       before: options.before || undefined,
+      cursor: options.cursor,
       phone_number_id: options.phone_number_id || undefined,
       include_transcript: options.include_transcript ? 'true' : undefined,
     });
@@ -2346,6 +2353,30 @@ export class OneShot {
     return { tasks: json.data, next_cursor: json.page?.next_cursor ?? null };
   }
 
+  async listComputeCases(goalId: string, options: ComputeCaseListOptions = {}): Promise<ComputeCasePage> {
+    const url = new URL(`${this.baseUrl}${computeGoalPath(goalId)}/cases`);
+    if (options.state !== undefined) url.searchParams.set('state', options.state);
+    if (options.limit !== undefined) url.searchParams.set('limit', String(options.limit));
+    if (options.offset !== undefined) url.searchParams.set('offset', String(options.offset));
+    if (options.cursor !== undefined) url.searchParams.set('cursor', options.cursor);
+    const response = await this.fetchApi(url.toString(), { headers: await this.signedReadHeaders() });
+    if (!response.ok) {
+      throw new ToolError('Failed to list compute cases', response.status, await response.text(), response.headers.get('retry-after'));
+    }
+    const { data, page, counts } = await response.json() as {
+      data: ComputeCasePage['cases']; page: ComputeCasePage['page']; counts: ComputeCasePage['counts'];
+    };
+    return { cases: data, page, counts };
+  }
+
+  async getComputeCase(goalId: string, key: string): Promise<ComputeCaseDetail> {
+    if (typeof key !== 'string' || !key || key === '.' || key === '..' || /[\p{Cc}\p{Cs}]/u.test(key)) {
+      throw new ValidationError('Invalid compute case key', 'key');
+    }
+    const path = `${computeGoalPath(goalId)}/cases/${encodeURIComponent(key)}`;
+    return this.signedJson('GET', path, undefined, 'read', 'Failed to read compute case');
+  }
+
   /**
    * List what a compute goal produced: the files its sandbox tasks left and
    * the tool results too large for a task row. The goal's short answer is
@@ -2497,6 +2528,58 @@ export class OneShot {
   }
 
   /**
+   * Upload a PDF, PNG or JPEG for a goal that reads documents: the bytes go out as they are, with `mime` as
+   * the Content-Type. Pass `document_id` in `params.document_extraction.documents` of {@link OneShot.compute}.
+   * The upload is private to this agent until `expires_at`.
+   */
+  async uploadComputeDocument(data: Uint8Array | ArrayBuffer, mime: ComputeDocumentMime): Promise<ComputeDocument> {
+    // fetch would send a string (a path, base64) as text, and the API would store that text's bytes.
+    if (!(data instanceof Uint8Array) && !(data instanceof ArrayBuffer)) {
+      throw new ValidationError('data must be the file bytes (Uint8Array or ArrayBuffer)', 'data');
+    }
+    this.validate(mime, 'mime');
+    // The copy owns its memory. The caller's buffer can change while the request is signed or retried, and over
+    // shared memory a runtime's fetch refuses a view or sends it as text.
+    const body = new Uint8Array(data instanceof ArrayBuffer ? data.slice(0) : data);
+    const response = await this.computeDocumentRequest('POST', '', 'Document upload failed', { body, mime });
+    return await response.json() as ComputeDocument;
+  }
+
+  /**
+   * Delete a document you uploaded and free its upload slot. Resolves the same way when it is already gone.
+   * A goal reads the document while it runs: delete only after every goal that names it has ended.
+   */
+  async deleteComputeDocument(documentId: string): Promise<void> {
+    // The id is a URL path segment: anything but a UUID could address a different route.
+    if (typeof documentId !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(documentId)) {
+      throw new ValidationError('documentId must be the document_id of an upload', 'documentId');
+    }
+    await this.computeDocumentRequest('DELETE', `/${documentId}`, 'Document deletion failed');
+  }
+
+  private async computeDocumentRequest(method: 'POST' | 'DELETE', path: string, failure: string, upload?: { body: Uint8Array<ArrayBuffer>; mime: string }): Promise<Response> {
+    const signal = AbortSignal.timeout(60_000);
+    const signed = await abortable(this.signedReadHeaders('write', undefined, { signal }), signal);
+    signal.throwIfAborted();
+    const headers = { ...signed };
+    if (upload) {
+      // The API refuses a wallet session without a proof, but only after the private file has been sent to it.
+      if (!this._accessToken && !signed['x-agent-proof']) throw new OneShotError('Could not sign the document upload');
+      // Header names match in any case: a default `content-type` left in place would be joined to the document's.
+      for (const name of Object.keys(headers)) if (name.toLowerCase() === 'content-type') delete headers[name];
+      headers['Content-Type'] = upload.mime;
+    }
+    const response = await this.fetchApi(`${this.baseUrl}/v1/compute/documents${path}`, {
+      method,
+      headers,
+      ...(upload ? { body: upload.body } : {}),
+      signal,
+    });
+    if (!response.ok) await this.failFromResponse(failure, response);
+    return response;
+  }
+
+  /**
    * Cancel a compute goal. Pending settlements and already-ended goals have no refund amount.
    *
    * @example
@@ -2530,6 +2613,23 @@ export class OneShot {
 
     const { data } = await response.json() as { data: CancelComputeGoalResult };
     return typeof data.refunded === 'string' ? { ...data, remaining_budget: data.refunded } : data;
+  }
+
+  async sendComputeEvent(goalId: string, event: ComputeEvent): Promise<ComputeEventResult> {
+    return this.agentJson(`${computeGoalPath(goalId)}/events`, 'POST', event, 'write', undefined, true);
+  }
+
+  async sendComputeEvents(goalId: string, events: readonly ComputeEvent[]): Promise<ComputeEventsResult> {
+    return this.agentJson(`${computeGoalPath(goalId)}/events/bulk`, 'POST', { events }, 'write', undefined, true);
+  }
+
+  async cancelComputeCases(goalId: string, options?: CancelComputeCasesOptions): Promise<CancelComputeCasesResult> {
+    const { keys, states, key_prefix, limit, cursor } = options ?? {};
+    if (!keys?.length && !states?.length && !key_prefix?.trim()) {
+      throw new ValidationError('Provide keys, states or key_prefix to cancel cases', 'selector');
+    }
+    return this.signedJson('POST', `${computeGoalPath(goalId)}/cases/cancel`,
+      { keys: keys?.slice(), states: states?.slice(), key_prefix, limit, cursor }, 'write', 'Failed to cancel compute cases');
   }
 
   /**
@@ -2654,6 +2754,24 @@ export class OneShot {
     }
 
     const json = await response.json() as { data: { goal_id: string; status: string; run_count: number } };
+    return json.data;
+  }
+
+  /** Pause an `active` or `paused` compute goal and refuse every further tool call until `resumeComputeGoal`. */
+  async stopComputeGoal(goalId: string, reason?: string): Promise<StopComputeGoalResult> {
+    const path = `${computeGoalPath(goalId)}/stop`;
+    const response = await this.fetchApi(`${this.baseUrl}${path}`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
+      body: JSON.stringify(reason !== undefined ? { reason } : {}),
+    }, { singleAttempt: true });
+
+    if (!response.ok) {
+      throw new ToolError('Failed to stop compute goal', response.status, await response.text(), response.headers.get('retry-after'));
+    }
+
+    const json = await response.json() as { data: StopComputeGoalResult };
     return json.data;
   }
 
@@ -3136,7 +3254,7 @@ export class OneShot {
    * The refusal is read at the top level or inside a JSON-RPC error's data.
    * Never retry a spent nonce on a write: the first delivery may already have executed it.
    * Callers supply replayable JSON bodies and retain their original abort/deadline signal. */
-  private async fetchApi(url: string, init: RequestInit): Promise<Response> {
+  private async fetchApi(url: string, init: RequestInit, options?: { singleAttempt?: boolean }): Promise<Response> {
     let requestHeaders = init.headers;
     let refreshState: ProofHeaders[typeof LOCAL_REFRESH_STATE];
     if (requestHeaders && typeof requestHeaders === 'object' && !(requestHeaders instanceof Headers) && !Array.isArray(requestHeaders)) {
@@ -3180,11 +3298,11 @@ export class OneShot {
     // Disable connection reuse where supported to prevent transport retries from replaying a single-use proof.
     // Browsers control their own pooling; only replayed reads can be safely retried there.
     const deliver = (headers: RequestInit['headers']) =>
-      fetch(url, proof
+      fetch(url, proof || options?.singleAttempt
         ? { ...init, headers: OneShot.singleDelivery(headers), keepalive: false }
         : (headers === init.headers ? init : { ...init, headers }));
     const response = await deliver(requestHeaders);
-    if (response.status !== 401 || !proof || this._accessToken) return response;
+    if (options?.singleAttempt || response.status !== 401 || !proof || this._accessToken) return response;
     if (!sameOrigin || (response.url && new URL(response.url).origin !== origin)) return response;
 
     let scope: string;
