@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `downloadComputeArtifact(goalId, jobId, object, { timeoutMs, signal })` over `GET /v1/compute/{goalId}/artifacts/{jobId}` to issue and redeem short-lived private artifact links for exact `Uint8Array` bytes, requiring HTTPS and refusing redirects and off-origin links before forwarding authorization (#4926).
+- `research()` defaults polling to 180 seconds for `quick` (or omitted) depth and 600 seconds for `deep`; explicit `timeout` overrides and `wait: false` are unchanged (#4910).
 - Add `sendComputeEvent` and `sendComputeEvents` to submit goal events and inspect partial batch refusals without polling (#4889).
 - `cancelComputeCases` cancels one batch by keys, states or key prefix without stopping the goal. Pass `next_cursor` explicitly to continue (#4885).
 

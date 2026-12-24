@@ -76,8 +76,8 @@ const LOCAL_PROOF_MAX_FUTURE_SEC = 60;
 const LOCAL_REFRESH_STATE = Symbol('localRefreshState');
 type ProofHeaders = Record<string, string> & { [LOCAL_REFRESH_STATE]?: 'spent' | 'disabled' };
 
-function computePathParam(value: string, field: 'goalId' | 'key'): string {
-  if (typeof value !== 'string' || (field === 'goalId' && /[/?#]/.test(value))) {
+function computePathParam(value: string, field: 'goalId' | 'jobId' | 'key'): string {
+  if (typeof value !== 'string' || (field !== 'key' && /[/?#]/.test(value))) {
     throw new ValidationError(`Invalid compute ${field}`, field);
   }
   return value.split('/').map(part => {
@@ -86,6 +86,41 @@ function computePathParam(value: string, field: 'goalId' | 'key'): string {
     }
     return encodeURIComponent(part);
   }).join('/');
+}
+
+function assertHttpsArtifactBaseUrl(baseUrl: string): URL {
+  if (/[\s\p{Cc}]/u.test(baseUrl) || baseUrl.split('?', 1)[0].includes('\\')) {
+    throw new OneShotError('Compute artifact downloads require a valid HTTPS API URL');
+  }
+  let base: URL;
+  try {
+    base = new URL(baseUrl);
+  } catch {
+    throw new OneShotError('Compute artifact downloads require a valid HTTPS API URL');
+  }
+  if (base.protocol !== 'https:' || base.username || base.password) {
+    throw new OneShotError('Compute artifact downloads require HTTPS');
+  }
+  return base;
+}
+
+function assertSameOriginArtifactUrl(downloadUrl: string, baseUrl: string): string {
+  const base = assertHttpsArtifactBaseUrl(baseUrl);
+  if (/[\s\p{Cc}]/u.test(downloadUrl) || downloadUrl.split('?', 1)[0].includes('\\')) {
+    throw new OneShotError('Artifact download URL is invalid');
+  }
+  let target: URL;
+  try {
+    target = new URL(downloadUrl);
+  } catch {
+    throw new OneShotError('Artifact download URL is invalid');
+  }
+  if (target.protocol !== 'https:'
+      || target.username || target.password
+      || target.origin !== base.origin) {
+    throw new OneShotError('Refused off-origin artifact download URL');
+  }
+  return target.href;
 }
 
 function computeGoalPath(goalId: string): string {
@@ -189,7 +224,7 @@ import type {
   BuildQuote, BuildResult, BrowserTaskOptions, BrowserProfile, BrowserProfileCreateOptions, BrowserProfileSetup, BrowserQuote,
   BrowserResult, UpdateBuildOptions, RefineBuildOptions, SpendCategory, SpendBreakdown, RoCSResult, RoCSByGoalResult,
   Receipt, ReceiptsListResult, UnifiedBalance, CreditsTopUpResult, ComputeSchedule, ComputeOptions, ComputeGoalScope, ComputeScopeUse, ComputeScopePrice,
-  ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeGoalListOptions, ComputeGoalPage, ComputeDocument, ComputeDocumentMime, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
+  ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeGoalListOptions, ComputeGoalPage, ComputeDocument, ComputeDocumentMime, DownloadComputeArtifactOptions, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
   ComputeCaseListOptions, ComputeCasePage, ComputeCaseDetail,
   ComputeGoalClaim, ComputeGoalClaimSource,
   ComputeBudgetStatus, CancelComputeGoalResult, CancelComputeCasesOptions, CancelComputeCasesResult, StopComputeGoalResult,
@@ -703,7 +738,9 @@ export class OneShot {
 
   async research(options: ResearchToolOptions): Promise<ResearchResult> {
     this.validate(options.topic, 'topic');
-    return this.tool('research', { ...options });
+    // Research runs 2-10 minutes; match the worker's depth duration unless the caller sets timeout.
+    const defaultTimeout = options.depth === 'deep' ? 600 : 180;
+    return this.tool('research', { ...options, timeout: options.timeout ?? defaultTimeout });
   }
 
   /** Simulate or forecast. Quotes and pays; wait: false returns a job handle instead of polling. */
@@ -1918,7 +1955,7 @@ export class OneShot {
   }
 
   /**
-   * List notifications for the agent
+   * List notifications for the agent, or fetch one by ID
    *
    * @example
    * ```typescript
@@ -1928,16 +1965,25 @@ export class OneShot {
    *
    * // Get only unread notifications
    * const unread = await agent.notifications({ unread: true });
+   *
+   * // Fetch one notification from a minimal (private-storage) watch webhook; guard because full webhooks omit it
+   * if (typeof payload.notification_id === 'string' && payload.notification_id) {
+   *   const { notifications } = await agent.notifications({ id: payload.notification_id });
+   * }
    * ```
    */
   async notifications(options: NotificationsListOptions = {}): Promise<NotificationsResult> {
     if (options.cursor !== undefined && typeof options.cursor !== 'string') {
       throw new ValidationError('cursor must be a string', 'cursor');
     }
+    if (options.id !== undefined && typeof options.id !== 'string') {
+      throw new ValidationError('id must be a string', 'id');
+    }
     const qs = this.buildQuery({
       unread: options.unread ? 'true' : undefined,
       limit: options.limit || undefined,
       cursor: options.cursor,
+      id: options.id,
     });
     const response = await this.fetchApi(`${this.baseUrl}/v1/tools/notifications${qs ? `?${qs}` : ''}`, {
       headers: await this.signedReadHeaders()
@@ -2370,10 +2416,13 @@ export class OneShot {
   }
 
   async getComputeCase(goalId: string, key: string): Promise<ComputeCaseDetail> {
-    if (typeof key !== 'string' || !key || key === '.' || key === '..' || /[\p{Cc}\p{Cs}]/u.test(key)) {
+    if (typeof key !== 'string' || !key || /[\p{Cc}\p{Cs}]/u.test(key)) {
       throw new ValidationError('Invalid compute case key', 'key');
     }
-    const path = `${computeGoalPath(goalId)}/cases/${encodeURIComponent(key)}`;
+    const base = `${computeGoalPath(goalId)}/cases`;
+    const path = key === '.' || key === '..'
+      ? `${base}/-?key=${encodeURIComponent(key)}`
+      : `${base}/${encodeURIComponent(key)}`;
     return this.signedJson('GET', path, undefined, 'read', 'Failed to read compute case');
   }
 
@@ -2427,6 +2476,102 @@ export class OneShot {
 
     const json = await response.json() as { data: ComputeOutputContent };
     return json.data;
+  }
+
+  /** Download a private compute artifact as exact bytes after issuing and redeeming its short-lived link. */
+  async downloadComputeArtifact(
+    goalId: string,
+    jobId: string,
+    object: string,
+    options: DownloadComputeArtifactOptions = {},
+  ): Promise<Uint8Array> {
+    const issuePath = `${computeGoalPath(goalId)}/artifacts/${computePathParam(jobId, 'jobId')}`;
+    if (typeof object !== 'string' || !object.trim()) {
+      throw new ValidationError('object is required', 'object');
+    }
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new ValidationError('timeoutMs must be a positive finite number', 'timeoutMs');
+    }
+    const base = assertHttpsArtifactBaseUrl(this.baseUrl);
+    const issueUrl = new URL(`${this.baseUrl}${issuePath}`);
+    if (issueUrl.protocol !== 'https:' || issueUrl.username || issueUrl.password || issueUrl.origin !== base.origin) {
+      throw new OneShotError('Compute artifact downloads require HTTPS');
+    }
+    issueUrl.searchParams.set('object', object);
+
+    const scope = deadlineScope(options.signal, timeoutMs);
+    try {
+      const work = (async (): Promise<Uint8Array> => {
+        scope.signal.throwIfAborted();
+        const issueHeaders = await abortable(this.signedReadHeaders('read', undefined, { signal: scope.signal }), scope.signal);
+        scope.signal.throwIfAborted();
+        const issueResponse = await abortable(
+          this.fetchApi(issueUrl.toString(), {
+            method: 'GET',
+            headers: issueHeaders,
+            redirect: 'manual',
+            signal: scope.signal,
+          }),
+          scope.signal,
+        );
+        scope.signal.throwIfAborted();
+        if (issueResponse.redirected || issueResponse.type === 'opaqueredirect' || (issueResponse.status >= 300 && issueResponse.status < 400)) {
+          throw new OneShotError('Refused redirect during compute artifact download');
+        }
+        if (!issueResponse.ok) {
+          await abortable(this.failFromResponse('Failed to issue compute artifact link', issueResponse), scope.signal);
+        }
+        let issuePayload: unknown;
+        try {
+          issuePayload = await abortable(issueResponse.json(), scope.signal);
+        } catch {
+          scope.signal.throwIfAborted();
+          throw new OneShotError('Invalid compute artifact link response');
+        }
+        const rawData = issuePayload && typeof issuePayload === 'object' && 'data' in issuePayload
+          ? (issuePayload as { data?: unknown }).data
+          : issuePayload;
+        const rawUrl = rawData && typeof rawData === 'object' ? (rawData as { download_url?: unknown }).download_url : undefined;
+        if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+          throw new OneShotError('Compute artifact link response missing download_url');
+        }
+        // Validate origin before signing or sending the second GET so credentials never leave the API origin.
+        const downloadUrl = assertSameOriginArtifactUrl(rawUrl, this.baseUrl);
+        scope.signal.throwIfAborted();
+
+        const redeemHeaders = await abortable(this.signedReadHeaders('read', undefined, { signal: scope.signal }), scope.signal);
+        scope.signal.throwIfAborted();
+        const downloadResponse = await abortable(
+          this.fetchApi(downloadUrl, {
+            method: 'GET',
+            headers: redeemHeaders,
+            redirect: 'manual',
+            signal: scope.signal,
+          }),
+          scope.signal,
+        );
+        scope.signal.throwIfAborted();
+        if (downloadResponse.redirected || downloadResponse.type === 'opaqueredirect' || (downloadResponse.status >= 300 && downloadResponse.status < 400)) {
+          throw new OneShotError('Refused redirect during compute artifact download');
+        }
+        if (!downloadResponse.ok) {
+          await abortable(this.failFromResponse('Failed to download compute artifact', downloadResponse), scope.signal);
+        }
+        const bytes = new Uint8Array(await abortable(downloadResponse.arrayBuffer(), scope.signal));
+        scope.signal.throwIfAborted();
+        return bytes;
+      })();
+      void work.catch(() => {});
+      return await abortable(work, scope.signal);
+    } catch (error) {
+      if (!options.signal?.aborted && scope.timedOut()) {
+        throw new OneShotError(`Compute artifact download timed out after ${timeoutMs}ms`);
+      }
+      throw error;
+    } finally {
+      scope.close();
+    }
   }
 
   /**

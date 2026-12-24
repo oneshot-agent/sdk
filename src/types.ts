@@ -1358,7 +1358,7 @@ export interface Notification {
   id: string;
   agentId: string;
   type: 'job_completed' | 'job_failed' | 'voice_completed' | 'sms_completed' | 'credit_issued' | 'domain_expiring' | 'phone_expiring'
-    | 'goal_awaiting_budget' | 'goal_budget_warning';
+    | 'goal_awaiting_budget' | 'goal_budget_warning' | 'watch_change';
   title: string;
   body?: string;
   metadata?: Record<string, unknown>;
@@ -1373,6 +1373,8 @@ export interface NotificationsListOptions {
   limit?: number;
   /** Opaque next_cursor from the previous page. Keep the same filters. */
   cursor?: string;
+  /** Fetch a single notification by its UUID. Omit unread to include already-read notifications. */
+  id?: string;
 }
 
 export interface NotificationsResult {
@@ -2137,6 +2139,12 @@ export interface ComputeDocument {
   sha256: string;
   /** ISO 8601. Upload again after this if a goal still needs the document. */
   expires_at: string;
+}
+
+export interface DownloadComputeArtifactOptions {
+  /** Total timeout in milliseconds across link issuance and artifact download (default 60_000). */
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface ComputeGoalSummary {
