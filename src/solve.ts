@@ -7,6 +7,13 @@ export type SolveOptions = SolveInput & Omit<ToolOptions, 'memo' | 'valueTag' | 
 
 export type SolveProblem = SolveInput['problem'];
 
+export type SolvePendingResult = {
+  status: 'pending' | 'processing';
+  request_id: string;
+  receipt_id?: string;
+  idempotencyKey: string;
+};
+
 /** `solution` of a `routing` result, as specified in docs/design/solve.md section 3. */
 export interface SolveRoutingSolution {
   routes: Array<{

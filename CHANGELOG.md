@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ActionPolicy` types the outbound limits the policy endpoint already accepts and returns: `daily_caps` (`per_agent` and `per_goal` caps for `email`, `sms`, `voice`, `linkedin` and `commerce`) and `quiet_hours` (`start`, `end`), each also `null`. `per_agent` and `per_goal` may each be `null` too, which the API saves as an omitted scope. `agent.policy.set` and `agent.policy.get` no longer need a cast for them. Adds `OutboundChannel`, `OutboundChannelCaps`, `ActionPolicyDailyCaps` and `ActionPolicyQuietHours` (#5010).
+- `subscribeToTask` no longer waits for the transport to finish cancelling when iteration ends at a terminal event, `break` or an error: it requests cancellation once, releases the stream and ignores a later cancellation failure. A connection whose cancellation never settles used to hang the iterator and keep the stream locked (#4994).
+- Add `getComputeDelivery(goalId, deliveryId)` over `GET /v1/compute/{goalId}/deliveries/{deliveryId}` to read the content a private-storage `case.result` webhook leaves out. Returns `{ id, goal_id, session_id, status, created_at, payload }` (`ComputeDelivery`); a `deliveryId` that is not a UUID throws `ValidationError` before any request (#4970).
 - Add `downloadComputeArtifact(goalId, jobId, object, { timeoutMs, signal })` over `GET /v1/compute/{goalId}/artifacts/{jobId}` to issue and redeem short-lived private artifact links for exact `Uint8Array` bytes, requiring HTTPS and refusing redirects and off-origin links before forwarding authorization (#4926).
 - `research()` defaults polling to 180 seconds for `quick` (or omitted) depth and 600 seconds for `deep`; explicit `timeout` overrides and `wait: false` are unchanged (#4910).
 - Add `sendComputeEvent` and `sendComputeEvents` to submit goal events and inspect partial batch refusals without polling (#4889).

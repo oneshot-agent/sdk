@@ -12,7 +12,7 @@ export interface SettlementLookup {
   amount_usdc: string;
   settlement_tx: string | null;
 }
-import type { SolveOptions, SolveResultFor } from './solve';
+import type { SolveOptions, SolvePendingResult, SolveResultFor } from './solve';
 export * from './solve';
 import type { PredictOptions, PredictPendingResult, PredictResultFor } from './predict';
 export * from './predict';
@@ -218,14 +218,15 @@ import type {
   PersonFollowersResult, PersonEmailStatusResult, InboxEmail, InboxListResult,
   CommerceQuote, CommerceBuyResult, ProductFindProduct, ProductFindResult,
   VoiceQuote, VoiceCallResult, SmsQuote, SmsSendResult, SmsInboxMessage,
-  SmsInboxResult, Notification, NotificationsListOptions, NotificationsResult,
+  SmsInboxResult, Notification, NotificationsListOptions, NotificationsResult, MarkAllNotificationsReadResult,
+  WatchCreate, WatchUpdate, WatchMutationResult, WatchListResult, WatchDeleteResult,
   VoiceNumber, ProvisionedVoiceNumber, InboundVoiceConfig, InboundVoiceConfigResult, InboundCall, InboundCallsOptions,
   BuildProduct, BuildLeadCapture, BuildBrand, BuildImages, BuildOptions,
   BuildQuote, BuildResult, BrowserTaskOptions, BrowserProfile, BrowserProfileCreateOptions, BrowserProfileSetup, BrowserQuote,
   BrowserResult, UpdateBuildOptions, RefineBuildOptions, SpendCategory, SpendBreakdown, RoCSResult, RoCSByGoalResult,
   Receipt, ReceiptsListResult, UnifiedBalance, CreditsTopUpResult, ComputeSchedule, ComputeOptions, ComputeGoalScope, ComputeScopeUse, ComputeScopePrice,
   ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeGoalListOptions, ComputeGoalPage, ComputeDocument, ComputeDocumentMime, DownloadComputeArtifactOptions, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
-  ComputeCaseListOptions, ComputeCasePage, ComputeCaseDetail,
+  ComputeCaseListOptions, ComputeCasePage, ComputeCaseDetail, ComputeDelivery,
   ComputeGoalClaim, ComputeGoalClaimSource,
   ComputeBudgetStatus, CancelComputeGoalResult, CancelComputeCasesOptions, CancelComputeCasesResult, StopComputeGoalResult,
   ComputeEvent, ComputeEventResult, ComputeEventsResult,
@@ -270,22 +271,27 @@ import type {
  * ```
  */
 /** Reject invalid budgets at construction so a typo cannot silently remove the cap. */
-function validateBudgetConfig(budgets: AgentBudgetConfig | undefined): AgentBudgetConfig | undefined {
-  if (!budgets) return undefined;
+function validateBudgetConfig(input: AgentBudgetConfig | undefined): AgentBudgetConfig | undefined {
+  if (!input) return undefined;
+  const fields = ['daily', 'perTransaction', 'alertAt', 'pauseAt'] as const;
   // A typo'd key (`daliy`) from an untyped caller must not silently mean "no cap".
-  for (const key of Object.keys(budgets)) {
-    if (!['daily', 'perTransaction', 'alertAt', 'pauseAt'].includes(key)) {
+  for (const key of Object.keys(input)) {
+    if (!fields.some(field => field === key)) {
       throw new ValidationError(`budgets.${key} is not a recognized field`, `budgets.${key}`);
     }
   }
-  const positive = (v: number | undefined, field: string) => {
-    if (v === undefined) return;
+  const budgets: AgentBudgetConfig = {};
+  for (const field of fields) {
+    if (field in input) budgets[field] = input[field];
+  }
+  const positive = (v: number | null | undefined, field: string) => {
+    if (v == null) return;
     if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) {
       throw new ValidationError(`budgets.${field} must be a positive number`, `budgets.${field}`);
     }
   };
-  const fraction = (v: number | undefined, field: string) => {
-    if (v === undefined) return;
+  const fraction = (v: number | null | undefined, field: string) => {
+    if (v == null) return;
     if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > 1) {
       throw new ValidationError(`budgets.${field} must be a fraction in (0, 1]`, `budgets.${field}`);
     }
@@ -502,7 +508,7 @@ export class OneShot {
 
   /** The budget config this instance was constructed with, if any. */
   get budgetConfig(): AgentBudgetConfig | undefined {
-    return this._budgets;
+    return this._budgets && { ...this._budgets };
   }
 
 
@@ -671,6 +677,7 @@ export class OneShot {
       ...(options.subject !== undefined ? { subject: options.subject } : {}),
       ...(options.reply_to_email_id ? { reply_to_email_id: options.reply_to_email_id } : {}),
       body: options.body,
+      timeout: options.timeout,
       signal: options.signal,
       onStatusUpdate: options.onStatusUpdate,
       wait: options.wait
@@ -753,10 +760,12 @@ export class OneShot {
   }
 
   /**
-   * Solve a routing or packing problem with constraint checks and conflicts. Quotes, pays and waits for
-   * the job. The result's `solution` is typed by the request's `problem`.
+   * Solve a constraint problem. The solution depends on the problem; wait: false returns a job handle instead.
    */
-  async solve<I extends SolveOptions>(input: I): Promise<SolveResultFor<I['problem']>> {
+  async solve<I extends SolveOptions & { wait: false }>(input: I): Promise<SolvePendingResult>;
+  async solve<I extends SolveOptions & { wait?: true }>(input: I): Promise<SolveResultFor<I['problem']>>;
+  async solve<I extends SolveOptions>(input: I): Promise<SolveResultFor<I['problem']> | SolvePendingResult>;
+  async solve<I extends SolveOptions>(input: I): Promise<SolveResultFor<I['problem']> | SolvePendingResult> {
     // Shared option objects and JavaScript callers may still supply receipt metadata.
     // Solve's strict request schema does not accept it, on either quote or paid requests.
     const { memo, valueTag, decisionContext, ...options } = input as SolveOptions & ToolOptions;
@@ -2028,6 +2037,35 @@ export class OneShot {
     }
   }
 
+  /** Mark all unread notifications as read in one request and return how many were updated. */
+  async markAllNotificationsRead(): Promise<MarkAllNotificationsReadResult> {
+    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/notifications/read-all`, {
+      method: 'PATCH',
+      headers: await this.signedReadHeaders('write'),
+    }, { singleAttempt: true });
+
+    if (!response.ok) {
+      throw new ToolError('Failed to mark all notifications as read', response.status, await response.text(), response.headers.get('retry-after'));
+    }
+    return response.json() as Promise<MarkAllNotificationsReadResult>;
+  }
+
+  async createWatch(watch: WatchCreate): Promise<WatchMutationResult> {
+    return this.route('POST', '/v1/tools/watch', { body: watch });
+  }
+
+  async listWatches(): Promise<WatchListResult> {
+    return this.route('GET', '/v1/tools/watch');
+  }
+
+  async updateWatch(watchId: string, change: WatchUpdate): Promise<WatchMutationResult> {
+    return this.route('PATCH', '/v1/tools/watch/{id}', { params: { id: watchId }, body: change });
+  }
+
+  async deleteWatch(watchId: string): Promise<WatchDeleteResult> {
+    return this.route('DELETE', '/v1/tools/watch/{id}', { params: { id: watchId } });
+  }
+
   /**
    * The agent's connections: GitHub and business systems, each with `id`, `system`, `account_label` and
    * `status`. Free. A connected-system read (ledger, CRM, shipping, tax, procurement, meetings, field service, legal matters) takes the `id` of an active
@@ -2309,7 +2347,8 @@ export class OneShot {
   ): Promise<ComputeGoalStatus> {
     this.validate(goalId, 'goalId');
     const started = Date.now();
-    const scope = deadlineScope(options.signal, (options.timeout ?? 120) * 1000);
+    const timeoutMs = (options.timeout ?? 120) * 1000 || 0;
+    const scope = deadlineScope(options.signal, timeoutMs);
     const poll = async () => {
       let lastStatus: string | undefined;
       let polls = 0;
@@ -2326,6 +2365,8 @@ export class OneShot {
         }
         // A late response from a transport ignoring abort must not emit progress.
         scope.signal.throwIfAborted();
+        const elapsedMs = Date.now() - started;
+        if (elapsedMs >= timeoutMs) throw new JobTimeoutError(goalId, elapsedMs);
         if (goal.status !== lastStatus) {
           lastStatus = goal.status;
           try {
@@ -2424,6 +2465,15 @@ export class OneShot {
       ? `${base}/-?key=${encodeURIComponent(key)}`
       : `${base}/${encodeURIComponent(key)}`;
     return this.signedJson('GET', path, undefined, 'read', 'Failed to read compute case');
+  }
+
+  /** Read a stored result delivery: `payload` is the event a private-storage `case.result` webhook left out. */
+  async getComputeDelivery(goalId: string, deliveryId: string): Promise<ComputeDelivery> {
+    // Webhook bodies supply this value: only a UUID may become a path segment.
+    if (typeof deliveryId !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(deliveryId)) {
+      throw new ValidationError('deliveryId must be the delivery UUID (delivery_id)', 'deliveryId');
+    }
+    return this.signedJson('GET', `${computeGoalPath(goalId)}/deliveries/${deliveryId}`, undefined, 'read', 'Failed to read compute delivery');
   }
 
   /**
@@ -4263,19 +4313,23 @@ export class OneShot {
         Promise.resolve(onStatusUpdate?.(status, requestId)).catch(() => {});
       } catch { /* Ignore synchronous observer errors too. */ }
     };
+    const startedAt = Date.now();
+    const timeoutMs = (timeoutSec ?? 120) * 1000 || 0;
     // Latch terminal transport status immediately, but defer completion for
     // callers waiting on phones so the losing branch cannot emit stale states.
     const emit = (status: string) => {
+      if (inner.signal.aborted) throw new OneShotError('Operation cancelled');
+      const elapsedMs = Date.now() - startedAt;
+      if (elapsedMs >= timeoutMs) throw new JobTimeoutError(requestId, elapsedMs);
       if (wait.lastStatus === 'completed' || wait.lastStatus === 'failed') return;
       if (status === wait.lastStatus) return;
       wait.lastStatus = status;
       if (status === 'completed' && phoneOpts?.waitForPhones) return;
       notify(status);
     };
-    const startedAt = Date.now();
 
     const wsBranch = this.waitViaWebSocket<T>(requestId, inner.signal, emit, wait).catch((err: unknown) => {
-      // A failed job or a cancellation is a real outcome. Anything else is a
+      // Job failures, timeouts and cancellations are real outcomes. Anything else is a
       // transport problem: never settle the race on it, HTTP carries on.
       if (err instanceof OneShotError) throw err;
       this.log(`WebSocket unavailable (${err instanceof Error ? err.message : String(err)}) — relying on HTTP polling`);
@@ -4380,7 +4434,7 @@ export class OneShot {
   }
 
   /** WebSocket transport failures leave HTTP polling in charge; job outcomes and cancellation settle the wait.
-   * The HTTP branch owns the deadline and aborts this branch when it settles. */
+   * The HTTP branch owns the deadline timer and aborts this branch when it settles. */
   private async waitViaWebSocket<T>(
     requestId: string,
     signal: AbortSignal,
@@ -4472,8 +4526,13 @@ export class OneShot {
                 msg.refund === 'pending' || msg.refund === 'credited' ? msg.refund : null, requestId));
             });
           }
-        } catch {
+        } catch (error) {
           // Ignore malformed messages
+          if (!(error instanceof OneShotError)) return;
+          settle(() => {
+            cleanup();
+            reject(error);
+          });
         }
       };
 
@@ -4497,7 +4556,7 @@ export class OneShot {
    * HTTP branch of a job wait: polls `GET /v1/requests/:id` immediately, then
    * on a short backoff (300ms → 2s). Once the WebSocket has proven it delivers
    * for this request, polling relaxes to 5s and acts as a safety net only.
-   * Owns the caller's deadline (`JobTimeoutError`).
+   * Owns the caller's deadline timer (`JobTimeoutError`).
    */
   private async pollJobHttp<T>(requestId: string, timeoutSec?: number, signal?: AbortSignal, emit?: (status: string) => void, wait?: JobWaitState): Promise<T> {
     const scope = deadlineScope(signal, (timeoutSec ?? 120) * 1000);

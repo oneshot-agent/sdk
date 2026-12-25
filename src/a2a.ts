@@ -51,7 +51,8 @@ async function* sseData(body: ReadableStream<Uint8Array>, signal?: AbortSignal, 
   } finally {
     clearTimeout(deadline);
     signal?.removeEventListener('abort', cancel);
-    await reader.cancel().catch(() => {});
+    // Cancelling closes the stream at once; a transport that never settles it must not hold the iterator or the lock.
+    cancel();
     reader.releaseLock();
   }
 }

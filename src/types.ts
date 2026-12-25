@@ -118,7 +118,7 @@ export interface OneShotConfig {
    * figure is a real per-agent total, shared across every process and restart
    * running this wallet, not a per-instance counter.
    *
-   * Omit to leave whatever budget is already stored server-side untouched.
+   * Omitted fields keep their stored values. Null clears a cap or resets a threshold to its default.
    */
   budgets?: AgentBudgetConfig;
   /** Where budget alerts are delivered, in addition to in-app notifications. */
@@ -127,13 +127,13 @@ export interface OneShotConfig {
 
 export interface AgentBudgetConfig {
   /** Max USDC the agent may spend per UTC day. */
-  daily?: number;
+  daily?: number | null;
   /** Max USDC for any single call. */
-  perTransaction?: number;
+  perTransaction?: number | null;
   /** Fraction of `daily` that triggers a warning notification (default 0.8). */
-  alertAt?: number;
+  alertAt?: number | null;
   /** Fraction of `daily` at which paid calls stop (default 1.0). */
-  pauseAt?: number;
+  pauseAt?: number | null;
 }
 
 /** A freshly minted access token. `token` is shown once and never stored server-side. */
@@ -1384,6 +1384,82 @@ export interface NotificationsResult {
   next_cursor: string | null;
 }
 
+export interface MarkAllNotificationsReadResult {
+  success: boolean;
+  updated: number;
+}
+
+export type WatchCreate = {
+  max_spend: number;
+  webhook_url?: string;
+} & ({
+  source?: 'dataset';
+  entity_type: string;
+  attribute: string;
+  key: string;
+  source_tool?: never;
+  input?: never;
+  selection?: never;
+  every_minutes?: never;
+} | {
+  source?: 'tool';
+  source_tool: string;
+  input?: Record<string, unknown>;
+  selection?: Record<string, unknown>;
+  every_minutes?: number;
+  entity_type?: never;
+  attribute?: never;
+  key?: never;
+});
+
+export type WatchUpdate =
+  | { max_spend: number; webhook_url?: string | null; paused?: boolean }
+  | { max_spend?: number; webhook_url: string | null; paused?: boolean }
+  | { max_spend?: number; webhook_url?: string | null; paused: boolean };
+
+export interface Watch {
+  id: string;
+  source: 'dataset' | 'tool';
+  entity_type: string | null;
+  attribute: string | null;
+  key: string | null;
+  source_tool: string | null;
+  input: Record<string, unknown> | null;
+  selection: Record<string, unknown> | null;
+  every_minutes: number | null;
+  next_check_at: string | null;
+  last_checked_at: string | null;
+  checks: number;
+  delivery: 'webhook' | 'notification' | 'goal';
+  goal_id: string | null;
+  max_spend: number;
+  spent: number;
+  changes_delivered: number;
+  status: 'running' | 'paused' | 'stopped';
+  pause_reason: 'cap' | 'credits' | 'agent' | null;
+  stop_reason: string | null;
+  until: string | null;
+  webhook_url: string | null;
+  price_per_change: number;
+  last_delivery_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WatchMutationResult extends Watch {
+  webhook_secret?: string;
+}
+
+export interface WatchListResult {
+  watches: Watch[];
+  count: number;
+  price_per_change: number;
+}
+
+export interface WatchDeleteResult {
+  id: string;
+  deleted: true;
+}
 
 export interface BuildProduct {
   /** Product or business name */
@@ -2084,7 +2160,7 @@ export interface ComputeGoalStatus {
   connection_hold?: { since: string; requires: ComputeRequirement[] } | null;
   name: string;
   objective: string;
-  current_phase: number | null;
+  current_phase: string | null;
   plan: unknown;
   budget: {
     total: string;
@@ -2265,6 +2341,16 @@ export interface ComputeCaseDetail extends ComputeCaseRecord {
     next_attempt_at: string | null;
     delivered_at: string | null;
   }>;
+}
+
+/** A stored result delivery. `payload` is the event as it was stored for the result webhook. */
+export interface ComputeDelivery {
+  id: string;
+  goal_id: string;
+  session_id: string;
+  status: string;
+  created_at: string;
+  payload: unknown;
 }
 
 /** One thing a goal's task produced: a file a sandbox task left, or a tool result too large for the task row. */

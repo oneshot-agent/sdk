@@ -88,12 +88,33 @@ export interface ActionPolicyRule {
   action: 'require_approval' | 'deny';
 }
 
+export type OutboundChannel = 'email' | 'sms' | 'voice' | 'linkedin' | 'commerce';
+
+/** Sends allowed per UTC day on each channel: a whole number from 0 to 1,000,000. An omitted channel keeps its default. */
+export type OutboundChannelCaps = Partial<Record<OutboundChannel, number>>;
+
+/** A null scope is accepted like an omitted one: its channels use their defaults, and the saved policy leaves it out. */
+export interface ActionPolicyDailyCaps {
+  per_agent?: OutboundChannelCaps | null;
+  per_goal?: OutboundChannelCaps | null;
+}
+
+/** `HH:MM` bounds, in the recipient's local time, between which no text or call goes out. May wrap past midnight. */
+export interface ActionPolicyQuietHours {
+  start: string;
+  end: string;
+}
+
 export interface ActionPolicy {
   enabled?: boolean;
   rules: ActionPolicyRule[];
   approver?: { email?: string | null; phone?: string | null };
   /** Seconds an approver has to decide a held call. Default 3600. */
   timeout_seconds?: number;
+  /** Omitted or null applies the default caps. */
+  daily_caps?: ActionPolicyDailyCaps | null;
+  /** Omitted or null applies the default 21:00 to 08:00. */
+  quiet_hours?: ActionPolicyQuietHours | null;
 }
 
 type Request = <T>(path: string, method: string, body?: unknown, scope?: 'read' | 'write', signal?: AbortSignal) => Promise<T>;
@@ -149,16 +170,24 @@ export class Approvals {
    * throws OneShotError('Operation cancelled') without withdrawing the approval.
    */
   async waitFor(approvalId: string, options: { timeoutMs?: number; intervalMs?: number; signal?: AbortSignal } = {}): Promise<Approval> {
-    const deadline = Date.now() + (options.timeoutMs ?? 24 * 3600 * 1000);
+    const rawTimeoutMs = options.timeoutMs ?? 24 * 3600 * 1000;
+    const timeoutMs = rawTimeoutMs === Infinity ? Infinity : Number.isNaN(rawTimeoutMs) ? 0 : Math.max(0, rawTimeoutMs);
+    const deadline = Date.now() + timeoutMs;
     const interval = Math.max(1000, options.intervalMs ?? 5000);
     const { signal } = options;
-    const scope = deadlineScope(signal, options.timeoutMs ?? 24 * 3600 * 1000);
+    const scope = deadlineScope(signal, timeoutMs);
     let latest: Approval | undefined;
+    const onTimeout = (): Approval => {
+      if (latest) return latest;
+      throw new OneShotError('Approval wait timed out');
+    };
     try {
       for (;;) {
         scope.signal.throwIfAborted();
+        if (Date.now() >= deadline) return onTimeout();
         const approval = await abortable(this.get(approvalId, { signal: scope.signal }), scope.signal);
         scope.signal.throwIfAborted();
+        if (Date.now() >= deadline) return onTimeout();
         latest = approval;
         if (TERMINAL.includes(approval.status)) return approval;
         if (Date.now() + interval > deadline) return approval;
@@ -166,10 +195,7 @@ export class Approvals {
       }
     } catch (error) {
       if (signal?.aborted) throw new OneShotError('Operation cancelled');
-      if (scope.timedOut()) {
-        if (latest) return latest;
-        throw new OneShotError('Approval wait timed out');
-      }
+      if (scope.timedOut() || Date.now() >= deadline) return onTimeout();
       throw error;
     } finally {
       scope.close();
@@ -185,7 +211,7 @@ export class ActionPolicies {
     return this.request<ActionPolicy | null>('/v1/agents/me/action-policy', 'GET');
   }
 
-  /** Replace the policy. Wallet sessions only. */
+  /** Replace the whole policy: a field left out returns to its default, it does not keep the stored value. Wallet sessions only. */
   async set(policy: ActionPolicy): Promise<ActionPolicy> {
     return this.request<ActionPolicy>('/v1/agents/me/action-policy', 'PUT', policy, 'write');
   }
