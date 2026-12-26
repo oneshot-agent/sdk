@@ -544,6 +544,8 @@ export interface VoiceCallOptions extends ToolOptions {
   objective: string;
   /** Target phone number(s) in E.164 format. Array triggers conference mode analysis. */
   target_number: string | string[];
+  /** IANA time zone for quiet hours when the number may not reflect the recipient's location. */
+  recipient_timezone?: string;
   /** Optional persona for the OneShot Agent caller */
   caller_persona?: string;
   /** Name the call speaks as: the person or agent it is made for (max 100 characters) */
@@ -566,6 +568,8 @@ export interface SmsOptions extends ToolOptions {
   message: string;
   /** Target phone number(s) in E.164 format (max 10 recipients) */
   to_number: string | string[];
+  /** IANA time zone for quiet hours when the number may not reflect the recipient's location. */
+  recipient_timezone?: string;
 }
 
 export interface SmsInboxOptions {
@@ -925,6 +929,7 @@ export interface PersonEmailResult extends CachedRecordFields {
 
 export interface AsyncJobResult {
   request_id: string;
+  receipt_id?: string;
   status: string;
 }
 

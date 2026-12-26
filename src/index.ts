@@ -1,5 +1,5 @@
 import { markUntrusted } from './untrusted-content';
-import { SUBSCRIPTION_DEADLINE_MS, isEventStream, taskEvents, untilAborted, type A2ATaskEvent } from './a2a';
+import { SUBSCRIPTION_DEADLINE_MS, isEventStream, readSubscriptionBody, taskEvents, untilAborted, type A2ATaskEvent } from './a2a';
 export { A2AError, type A2ATaskEvent } from './a2a';
 import { TOOL_TIMEOUTS } from './tool-timeouts.generated';
 export type { UntrustedContent } from './untrusted-content';
@@ -53,6 +53,28 @@ import { Approvals, ActionPolicies } from './approvals';
 
 // Keep in sync with package.json `version`. Guarded by version.test.ts.
 const SDK_VERSION = '0.70.0';
+
+interface ToolRequestContext { phase: string; requestId?: string; receiptId?: string }
+
+interface QuoteToPayOptions<Q> {
+  endpoint: string;
+  payload: Record<string, unknown>;
+  signal?: AbortSignal;
+  maxCost?: number;
+  quoteTimeoutMs?: number;
+  execTimeoutMs?: number;
+  expectMsg: string;
+  totalOf: (ctx: Q) => string;
+  onQuote: (ctx: Q) => void;
+  on400?: (resp: Response) => Promise<void>;
+  /** Release a policy-held call (ToolOptions.approvalId). */
+  approvalId?: string;
+  /** Reuse an already fetched quote and preserve submission identity on both legs. */
+  quoteResponse?: Response;
+  extraHeaders?: Record<string, string>;
+  /** Keyed retries check for an unpaid replay before reserving or signing a payment. */
+  probeKeyedReplay?: boolean;
+}
 
 /** Shared state between the WebSocket and HTTP branches of one job wait. */
 interface JobWaitState {
@@ -573,49 +595,75 @@ export class OneShot {
     if (confirmedQuote) {
       this.validate(options.from_domain, 'from_domain');
       const setup = await this.buyDomain(options.from_domain!, confirmedQuote, {
-        maxCost: options.maxCost, signal: options.signal, wait: false,
+        maxCost: options.maxCost,
+        signal: options.signal,
+        wait: false,
+        ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
+        ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+        ...(options.onRequestCreated ? { onRequestCreated: options.onRequestCreated } : {}),
+        ...(options.onAccepted ? { onAccepted: options.onAccepted } : {}),
       });
       return { status: 'setup_pending', setup, request_id: setup.request_id, receipt_id: setup.receipt_id,
         message: 'Setup purchased; no email was sent. Wait for it to finish, then call email without confirmNewDomain.' };
     }
 
-    let fromAddress: string | undefined;
-    if (options.from_domain) {
-      const domainName = options.from_domain.trim().toLowerCase().replace(/\.$/, '');
-      // An unavailable ownership read leaves the email quote to decide whether setup is needed.
-      const owned = await this.listDomains().catch(() => undefined);
-      const entry = owned?.domains.find(d => d.domain.toLowerCase() === domainName);
-      // A new name reaches the setup quote without an email quote.
-      if (owned && !entry) return this.emailDomainSetup(domainName, options);
-      fromAddress = options.from_mailbox
-        ? `${options.from_mailbox}@${options.from_domain}`
-        : entry?.default_from ?? `agent@${options.from_domain}`;
-    }
+    return this.withToolDeadline(options, options.idempotencyKey, async (signal, context) => {
+      let fromAddress: string | undefined;
+      if (options.from_domain) {
+        context.phase = 'domain_lookup';
+        const domainName = options.from_domain.trim().toLowerCase().replace(/\.$/, '');
+        // An unavailable ownership read leaves the email quote to decide whether setup is needed.
+        const owned = await this.listDomains({ signal }).catch((error) => {
+          if (signal.aborted) throw error;
+          return undefined;
+        });
+        if (signal.aborted) throw new OneShotError('Operation cancelled');
+        const entry = owned?.domains.find(d => d.domain.toLowerCase() === domainName);
+        // A new name reaches the setup quote without an email quote.
+        if (owned && !entry) {
+          context.phase = 'quote';
+          return this.emailDomainSetup(domainName, options, undefined, signal);
+        }
+        fromAddress = options.from_mailbox
+          ? `${options.from_mailbox}@${options.from_domain}`
+          : entry?.default_from ?? `agent@${options.from_domain}`;
+      }
 
-    type SendQuote = { total_cost: string; quote_id: string; from_address?: string; domain?: string; service_fee?: number; warning?: string };
-    let quote: SendQuote;
-    try {
-      quote = await this.tool<SendQuote>('email/quote', {
-        ...(fromAddress ? { from_address: fromAddress } : {}),
-        ...(options.to !== undefined ? { to_address: options.to } : {}),
-        ...(options.subject !== undefined ? { subject: options.subject } : {}),
-        ...(options.reply_to_email_id ? { reply_to_email_id: options.reply_to_email_id } : {}),
-        body: options.body,
-        maxCost: options.maxCost,
-      });
-    } catch (error) {
-      const setup = await this.emailSetupFromRefusal(error, options);
-      if (setup) return setup;
-      throw error;
-    }
+      if (signal.aborted) throw new OneShotError('Operation cancelled');
+      context.phase = 'quote';
+      type SendQuote = { total_cost: string; quote_id: string; from_address?: string; domain?: string; service_fee?: number; warning?: string };
+      let quote: SendQuote;
+      try {
+        quote = await this.tool<SendQuote>('email/quote', {
+          ...(fromAddress ? { from_address: fromAddress } : {}),
+          ...(options.to !== undefined ? { to_address: options.to } : {}),
+          ...(options.subject !== undefined ? { subject: options.subject } : {}),
+          ...(options.reply_to_email_id ? { reply_to_email_id: options.reply_to_email_id } : {}),
+          body: options.body,
+          maxCost: options.maxCost,
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        const setup = await this.emailSetupFromRefusal(error, options, signal);
+        if (setup) return setup;
+        throw error;
+      }
 
-    this.log(`Email quote: $${quote.total_cost}`);
+      if (signal.aborted) throw new OneShotError('Operation cancelled');
+      this.log(`Email quote: $${quote.total_cost}`);
 
-    // Enforce the cap locally even if the server did not check the header.
-    this.assertWithinMaxCost(quote.total_cost, options.maxCost);
+      // Enforce the cap locally even if the server did not check the header.
+      this.assertWithinMaxCost(quote.total_cost, options.maxCost);
 
-    return this.executeToolRequest<EmailResult>('/v1/tools/email/send',
-      this.emailSendPayload(options, fromAddress ?? quote.from_address), quote.quote_id);
+      context.phase = 'submission';
+      return this.executeToolRequest<EmailResult>(
+        '/v1/tools/email/send',
+        this.emailSendPayload(options, fromAddress ?? quote.from_address, signal),
+        quote.quote_id,
+        context,
+      );
+    });
   }
 
   /**
@@ -623,7 +671,7 @@ export class OneShot {
    * `address_not_set_up` and names the setup. Route that to the setup quote, so the caller reviews its
    * price, rather than surfacing a bare error. Any other error is the caller's.
    */
-  private async emailSetupFromRefusal(error: unknown, options: EmailToolOptions): Promise<EmailResult | undefined> {
+  private async emailSetupFromRefusal(error: unknown, options: EmailToolOptions, signal?: AbortSignal): Promise<EmailResult | undefined> {
     if (!(error instanceof ToolError) || error.statusCode !== 400) return undefined;
     let body: { error?: string; message?: string; reason?: string; domain?: string; from_address?: string; requirements?: SetupRequirement[] };
     try { body = JSON.parse(error.responseBody); } catch { return undefined; }
@@ -631,7 +679,7 @@ export class OneShot {
     if (body.error === 'address_not_set_up' && body.domain && body.from_address) {
       const local = body.from_address.split('@')[0];
       try {
-        return await this.emailDomainSetup(body.domain, options, [local]);
+        return await this.emailDomainSetup(body.domain, options, [local], signal);
       } catch (quoteError) {
         // The address is already being added by an earlier purchase.
         if (quoteError instanceof ToolError && quoteError.statusCode === 409 && /addresses_already_set_up/.test(quoteError.responseBody)) {
@@ -643,7 +691,7 @@ export class OneShot {
     }
     if (body.error !== 'no_sending_domain') return undefined;
     const domain = body.domain ?? options.from_domain?.trim().toLowerCase();
-    if (body.reason === 'not_owned' && domain) return this.emailDomainSetup(domain, options);
+    if (body.reason === 'not_owned' && domain) return this.emailDomainSetup(domain, options, undefined, signal);
     const pending = body.reason === 'not_verified';
     return {
       status: pending ? 'setup_pending' : 'setup_required', error: 'no_sending_domain', requirements,
@@ -651,9 +699,9 @@ export class OneShot {
     };
   }
 
-  private async emailDomainSetup(domainName: string, options: EmailToolOptions, addresses?: string[]): Promise<EmailResult> {
+  private async emailDomainSetup(domainName: string, options: EmailToolOptions, addresses?: string[], signal?: AbortSignal): Promise<EmailResult> {
     const named = addresses ?? (options.from_mailbox ? [options.from_mailbox] : undefined);
-    const setup = await this.quoteDomain(domainName, { maxCost: options.maxCost, signal: options.signal, ...(named ? { addresses: named } : {}) });
+    const setup = await this.quoteDomain(domainName, { maxCost: options.maxCost, signal: signal ?? options.signal, ...(named ? { addresses: named } : {}) });
     const addingAddresses = setup.setup === 'domain_addresses';
     return {
       status: setup.purchasable ? 'confirmation_required' : 'setup_unavailable',
@@ -670,7 +718,11 @@ export class OneShot {
   }
 
   /** Keep setup-only fields out of the paid send body. */
-  private emailSendPayload(options: EmailToolOptions, resolvedFromAddress: string | undefined): Record<string, unknown> {
+  private emailSendPayload(
+    options: EmailToolOptions,
+    resolvedFromAddress: string | undefined,
+    signal: AbortSignal | undefined = options.signal,
+  ): Record<string, unknown> {
     const payload: Record<string, unknown> = {
       ...(resolvedFromAddress ? { from_address: resolvedFromAddress } : {}),
       ...(options.to !== undefined ? { to_address: options.to } : {}),
@@ -678,7 +730,7 @@ export class OneShot {
       ...(options.reply_to_email_id ? { reply_to_email_id: options.reply_to_email_id } : {}),
       body: options.body,
       timeout: options.timeout,
-      signal: options.signal,
+      signal,
       onStatusUpdate: options.onStatusUpdate,
       wait: options.wait
     };
@@ -696,6 +748,14 @@ export class OneShot {
       payload.idempotencyKey = options.idempotencyKey;
     }
 
+    if (options.onRequestCreated) {
+      payload.onRequestCreated = options.onRequestCreated;
+    }
+
+    if (options.onAccepted) {
+      payload.onAccepted = options.onAccepted;
+    }
+
     if (options.approvalId) {
       // Releases a send the action policy held (see ApprovalRequiredError).
       payload.approvalId = options.approvalId;
@@ -707,14 +767,24 @@ export class OneShot {
   }
 
   /** List the caller's domain pool with warmup and rotation metadata. */
-  async listDomains(): Promise<DomainPoolListResult> {
-    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/email/domains`, {
-      headers: await this.signedReadHeaders(),
+  async listDomains(options?: { signal?: AbortSignal }): Promise<DomainPoolListResult> {
+    const signal = options?.signal;
+    if (signal?.aborted) throw new OneShotError('Operation cancelled');
+    const headers = await (signal
+      ? abortable(this.signedReadHeaders('read', undefined, { signal }), signal)
+      : this.signedReadHeaders());
+    if (signal?.aborted) throw new OneShotError('Operation cancelled');
+    const fetchWork = this.fetchApi(`${this.baseUrl}/v1/tools/email/domains`, {
+      headers,
+      ...(signal ? { signal } : {}),
     });
+    const response = await (signal ? abortable(fetchWork, signal) : fetchWork);
     if (!response.ok) {
-      throw new ToolError('Failed to list domains', response.status, await response.text(), response.headers.get('retry-after'));
+      const text = await (signal ? abortable(response.text(), signal) : response.text());
+      throw new ToolError('Failed to list domains', response.status, text, response.headers.get('retry-after'));
     }
-    return response.json() as Promise<DomainPoolListResult>;
+    const jsonWork = response.json() as Promise<DomainPoolListResult>;
+    return signal ? abortable(jsonWork, signal) : jsonWork;
   }
 
   /** Take a domain out of rotation without releasing it. */
@@ -772,7 +842,9 @@ export class OneShot {
     return this.tool('solve', { ...options, timeout: options.timeout ?? 420 });
   }
 
-  async personFind(options: PersonFindOptions): Promise<PersonFindResult> {
+  async personFind(options: PersonFindOptions & { wait?: true }): Promise<PersonFindResult>;
+  async personFind(options: PersonFindOptions): Promise<PersonFindResult | AsyncJobResult>;
+  async personFind(options: PersonFindOptions): Promise<PersonFindResult | AsyncJobResult> {
     const { includePhone, ...payload } = options;
     return this.tool('find/person', { ...payload, include_phone: includePhone, limit: options.limit ?? 25 });
   }
@@ -785,7 +857,9 @@ export class OneShot {
     }
   }
 
-  async personProfile(options: PersonProfileOptions): Promise<PersonProfileResult> {
+  async personProfile(options: PersonProfileOptions & { wait?: true }): Promise<PersonProfileResult>;
+  async personProfile(options: PersonProfileOptions): Promise<PersonProfileResult | AsyncJobResult>;
+  async personProfile(options: PersonProfileOptions): Promise<PersonProfileResult | AsyncJobResult> {
     this.requirePersonIdentity(options);
     const { includePhone, ...payload } = options;
     return this.tool('lookup/person-profile', { ...payload, include_phone: includePhone });
@@ -861,7 +935,9 @@ export class OneShot {
     return this.tool('lookup/person-email-status', { ...options });
   }
 
-  async personDossier(options: PersonDossierOptions): Promise<PersonDossierResult> {
+  async personDossier(options: PersonDossierOptions & { wait?: true }): Promise<PersonDossierResult>;
+  async personDossier(options: PersonDossierOptions): Promise<PersonDossierResult | AsyncJobResult>;
+  async personDossier(options: PersonDossierOptions): Promise<PersonDossierResult | AsyncJobResult> {
     this.requirePersonIdentity(options);
     const { includePhone, ...payload } = options;
     // The dossier takes 2 to 5 minutes; the generic 120 second poll gives up on a normal run.
@@ -914,10 +990,18 @@ export class OneShot {
     return markUntrusted(await response.json(), 'inbox_list') as InboxListResult;
   }
 
-  async inboxGet(emailId: string): Promise<InboxEmail> {
-    this.validate(emailId, 'emailId');
+  private inboxId(value: string, field: string): string {
+    this.validate(value, field);
+    if (typeof value !== 'string' || value === '.' || value === '..') {
+      throw new ValidationError(`Invalid ${field}`, field);
+    }
+    return encodeURIComponent(value);
+  }
 
-    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/inbox/${emailId}`, {
+  async inboxGet(emailId: string): Promise<InboxEmail> {
+    const id = this.inboxId(emailId, 'emailId');
+
+    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/inbox/${id}`, {
       headers: await this.signedReadHeaders()
     });
 
@@ -930,7 +1014,10 @@ export class OneShot {
     return markUntrusted(await response.json(), 'inbox_get') as InboxEmail;
   }
 
-  async commerceBuy(options: CommerceBuyOptions): Promise<CommerceBuyResult> {
+  async commerceBuy(options: CommerceBuyOptions & { wait: false }): Promise<AsyncJobResult>;
+  async commerceBuy(options: CommerceBuyOptions & { wait?: true }): Promise<CommerceBuyResult>;
+  async commerceBuy(options: CommerceBuyOptions): Promise<CommerceBuyResult | AsyncJobResult>;
+  async commerceBuy(options: CommerceBuyOptions): Promise<CommerceBuyResult | AsyncJobResult> {
     this.validate(options.product_url, 'product_url');
     this.validate(options.shipping_address, 'shipping_address');
     this.validate(options.shipping_address?.phone, 'shipping_address.phone');
@@ -943,31 +1030,19 @@ export class OneShot {
     };
 
     // Commerce quotes can take up to 90s due to Rye API polling
-    const { execResp: buyResp } = await this.runQuoteToPay<CommerceQuote>({
+    return this.submitQuotedJob<CommerceQuote, CommerceBuyResult>(options, {
       endpoint: '/v1/tools/commerce/buy',
       payload,
       extraHeaders: this.idempotencyHeader(options.idempotencyKey),
-      signal: options.signal,
-      maxCost: options.maxCost,
-      approvalId: options.approvalId,
+      probeKeyedReplay: true,
       quoteTimeoutMs: 120000,
       execTimeoutMs: 60000,
-      expectMsg: 'Expected 402 for quote',
+      pollTimeoutSec: 180,
+      failureMessage: 'Commerce buy failed',
+      logLabel: 'Order submitted',
       totalOf: (ctx) => ctx.total,
       onQuote: (ctx) => this.log(`Commerce quote: $${ctx.total} for "${ctx.product_title}"`),
     });
-
-    if (buyResp.status !== 202) {
-      await this.failFromResponse('Commerce buy failed', buyResp);
-    }
-
-    const result = await buyResp.json() as { request_id: string; status: string };
-    this.log(`Order submitted: ${result.request_id}`);
-
-    if (options.wait !== false && result.request_id) {
-      return this.pollJob(result.request_id, options.timeout ?? 180, options.signal, options.onStatusUpdate);
-    }
-    return result as unknown as CommerceBuyResult;
   }
 
   async productFind(options: ProductFindOptions): Promise<ProductFindResult> {
@@ -1025,6 +1100,7 @@ export class OneShot {
       target_number: options.target_number,
     };
 
+    if (options.recipient_timezone !== undefined) payload.recipient_timezone = options.recipient_timezone;
     if (options.voiceProfile !== undefined && options.voice_profile !== undefined && options.voiceProfile !== options.voice_profile) {
       throw new ValidationError('voiceProfile and voice_profile must agree', 'voiceProfile');
     }
@@ -1040,6 +1116,7 @@ export class OneShot {
     const { execResp: callResp } = await this.runQuoteToPay<VoiceQuote>({
       endpoint: '/v1/tools/voice/call',
       payload,
+      extraHeaders: this.idempotencyHeader(options.idempotencyKey),
       signal: options.signal,
       maxCost: options.maxCost,
       approvalId: options.approvalId,
@@ -1110,11 +1187,13 @@ export class OneShot {
       message: options.message,
       to_number: options.to_number,
     };
+    if (options.recipient_timezone !== undefined) payload.recipient_timezone = options.recipient_timezone;
 
     // SMS uses quote-to-pay flow (402 -> payment -> 202)
     const { execResp: sendResp } = await this.runQuoteToPay<SmsQuote>({
       endpoint: '/v1/tools/sms/send',
       payload,
+      extraHeaders: this.idempotencyHeader(options.idempotencyKey),
       signal: options.signal,
       maxCost: options.maxCost,
       approvalId: options.approvalId,
@@ -1162,7 +1241,10 @@ export class OneShot {
    * console.log(result.url);
    * ```
    */
-  async build(options: BuildOptions): Promise<BuildResult> {
+  async build(options: BuildOptions & { wait: false }): Promise<AsyncJobResult>;
+  async build(options: BuildOptions & { wait?: true }): Promise<BuildResult>;
+  async build(options: BuildOptions): Promise<BuildResult | AsyncJobResult>;
+  async build(options: BuildOptions): Promise<BuildResult | AsyncJobResult> {
     this.validate(options.product, 'product');
     this.validate(options.product?.name, 'product.name');
     this.validate(options.product?.description, 'product.description');
@@ -1172,7 +1254,7 @@ export class OneShot {
     }
 
     const payload: Record<string, unknown> = {
-      type: options.type ?? 'saas',
+      type: options.build_id ? options.type : options.type ?? 'saas',
       product: options.product,
     };
 
@@ -1200,44 +1282,34 @@ export class OneShot {
    * });
    * ```
    */
-  async refineBuild(options: RefineBuildOptions): Promise<BuildResult> {
+  async refineBuild(options: RefineBuildOptions & { wait: false }): Promise<AsyncJobResult>;
+  async refineBuild(options: RefineBuildOptions & { wait?: true }): Promise<BuildResult>;
+  async refineBuild(options: RefineBuildOptions): Promise<BuildResult | AsyncJobResult>;
+  async refineBuild(options: RefineBuildOptions): Promise<BuildResult | AsyncJobResult> {
     this.validate(options.build_id, 'build_id');
     this.validate(options.changes, 'changes');
     return this.submitBuild({ build_id: options.build_id, changes: options.changes }, options);
   }
 
-  private async submitBuild(payload: Record<string, unknown>, options: ToolOptions): Promise<BuildResult> {
-    const { execResp: buildResp } = await this.runQuoteToPay<BuildQuote>({
+  private async submitBuild(payload: Record<string, unknown>, options: ToolOptions): Promise<BuildResult | AsyncJobResult> {
+    return this.submitQuotedJob<BuildQuote, BuildResult>(options, {
       endpoint: '/v1/tools/build',
       payload,
-      signal: options.signal,
-      maxCost: options.maxCost,
-      approvalId: options.approvalId,
       // Build analysis can be slow server-side; bound the quote leg client-side.
       quoteTimeoutMs: 120000,
-      expectMsg: 'Expected 402 for quote',
+      pollTimeoutSec: 600,
+      failureMessage: 'Build initiation failed',
+      logLabel: 'Build initiated',
       totalOf: (ctx) => ctx.pricing.total,
       onQuote: (ctx) => {
         this.log(`Build quote: $${ctx.pricing.total} for "${ctx.product_name}"`);
-        if (!ctx.is_refine) this.log(`Type: ${ctx.analysis.inferred_type}, Sections: ${ctx.analysis.estimated_sections}`);
+        if (!ctx.is_refine) this.log(`Type: ${ctx.type}, Sections: ${ctx.analysis.estimated_sections}`);
       },
       on400: async (resp) => {
         const errorData = await resp.json() as { error: string; message: string; details?: unknown };
         throw new ValidationError(errorData.message || 'Invalid request', 'request');
       },
     });
-
-    if (buildResp.status !== 202) {
-      await this.failFromResponse('Build initiation failed', buildResp);
-    }
-
-    const result = await buildResp.json() as { request_id: string; status: string; build?: { lead_capture_email?: string } };
-    this.log(`Build initiated: ${result.request_id}`);
-
-    if (options.wait !== false && result.request_id) {
-      return this.pollJob(result.request_id, options.timeout ?? 600, options.signal, options.onStatusUpdate);
-    }
-    return result as unknown as BuildResult;
   }
 
   /**
@@ -1281,6 +1353,8 @@ export class OneShot {
     const { execResp } = await this.runQuoteToPay<BrowserQuote>({
       endpoint: '/v1/tools/browser',
       payload,
+      extraHeaders: this.idempotencyHeader(options.idempotencyKey),
+      probeKeyedReplay: true,
       signal: options.signal,
       maxCost: options.maxCost,
       approvalId: options.approvalId,
@@ -1620,7 +1694,10 @@ export class OneShot {
    * console.log(result.url);
    * ```
    */
-  async updateBuild(options: UpdateBuildOptions): Promise<BuildResult> {
+  async updateBuild(options: UpdateBuildOptions & { wait: false }): Promise<AsyncJobResult>;
+  async updateBuild(options: UpdateBuildOptions & { wait?: true }): Promise<BuildResult>;
+  async updateBuild(options: UpdateBuildOptions): Promise<BuildResult | AsyncJobResult>;
+  async updateBuild(options: UpdateBuildOptions): Promise<BuildResult | AsyncJobResult> {
     this.validate(options.build_id, 'build_id');
     return this.build({
       ...options,
@@ -1948,9 +2025,9 @@ export class OneShot {
    * ```
    */
   async smsInboxGet(messageId: string): Promise<SmsInboxMessage> {
-    this.validate(messageId, 'messageId');
+    const id = this.inboxId(messageId, 'messageId');
 
-    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/sms/inbox/${messageId}`, {
+    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/sms/inbox/${id}`, {
       headers: await this.signedReadHeaders()
     });
 
@@ -2203,31 +2280,34 @@ export class OneShot {
 
     // Compute returns the goal directly on 202 - no job polling, unlike the
     // other paid tools.
-    const { execResp: createResp } = await this.runQuoteToPay<ComputeQuote>({
-      endpoint: '/v1/compute',
-      payload,
-      signal: options.signal,
-      maxCost: options.maxCost,
-      expectMsg: 'Expected 402 for compute quote',
-      totalOf: (ctx) => ctx.total_budget,
-      onQuote: (ctx) => {
-        this.log(`Compute quote: $${ctx.total_budget} — ${ctx.objective_summary}`);
-        options.onQuote?.(ctx);
-      },
-      on400: async (resp) => {
-        const errorData = await resp.json() as { error: string; message: string };
-        if (errorData.error === 'content_blocked') {
-          throw new ContentBlockedError(errorData.message, []);
-        }
-        throw new ValidationError(errorData.message || 'Invalid request', 'request');
-      },
+    return this.withToolDeadline(options, options.idempotencyKey, async (signal, context) => {
+      const { execResp: createResp } = await this.runQuoteToPay<ComputeQuote>({
+        endpoint: '/v1/compute',
+        payload,
+        signal,
+        maxCost: options.maxCost,
+        expectMsg: 'Expected 402 for compute quote',
+        totalOf: (ctx) => ctx.total_budget,
+        onQuote: (ctx) => {
+          this.log(`Compute quote: $${ctx.total_budget} — ${ctx.objective_summary}`);
+          options.onQuote?.(ctx);
+        },
+        on400: async (resp) => {
+          const errorData = await resp.json() as { error: string; message: string };
+          if (errorData.error === 'content_blocked') {
+            throw new ContentBlockedError(errorData.message, []);
+          }
+          throw new ValidationError(errorData.message || 'Invalid request', 'request');
+        },
+      }, context);
+
+      context.phase = 'response';
+      if (createResp.status !== 202) {
+        await this.failFromResponse('Compute goal creation failed', createResp);
+      }
+
+      return createResp.json() as Promise<ComputeGoalResult>;
     });
-
-    if (createResp.status !== 202) {
-      await this.failFromResponse('Compute goal creation failed', createResp);
-    }
-
-    return createResp.json() as Promise<ComputeGoalResult>;
   }
 
   /**
@@ -2313,15 +2393,19 @@ export class OneShot {
     const opening = setTimeout(() => request.abort(new DOMException('Task subscription did not open before its deadline', 'TimeoutError')), SUBSCRIPTION_DEADLINE_MS);
     try {
       const headers = await untilAborted(this.signedReadHeaders('read', undefined, { signal: request.signal }), request.signal);
-      const response = await this.fetchApi(`${this.baseUrl}/a2a/rpc`, {
+      const fetching = this.fetchApi(`${this.baseUrl}/a2a/rpc`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 'subscription', method: 'SubscribeToTask', params: { id: taskId } }),
         signal: request.signal,
+      }, { subscription: true });
+      const response = await abortable(fetching, request.signal).catch(error => {
+        if (request.signal.aborted) void fetching.then(late => late.body?.cancel()).catch(() => {});
+        throw error;
       });
       // A stream's own deadline ends it like EOF; an error body stays under this one until it is read.
       if (isEventStream(response)) clearTimeout(opening);
-      yield* taskEvents(response, options.signal, SUBSCRIPTION_DEADLINE_MS - (Date.now() - started));
+      yield* taskEvents(response, request.signal, SUBSCRIPTION_DEADLINE_MS - (Date.now() - started));
     } finally {
       clearTimeout(opening);
       options.signal?.removeEventListener('abort', forward);
@@ -3053,10 +3137,16 @@ export class OneShot {
       token: { address: quoteData.payment_request.token_address, symbol: 'USDC', decimals: 6 }
     };
 
-    const { accepted, resource, extensions } = await this.getAcceptedRequirements(quoteResp, path, payload, quoteData.context.quote_id);
-    paymentInfo.amount = this.chargeAmount(accepted, quoteData.payment_request.amount);
-    const signed = await this.signPaymentAuthorization(paymentInfo, accepted, resource, extensions);
-    const fundResp = await this.makePaidRequest(signed, path, payload, quoteData.context.quote_id);
+    const requirements = await this.getAcceptedRequirements(quoteResp, path, payload, quoteData.context.quote_id);
+    let fundResp: Response;
+    if (requirements.response) {
+      fundResp = requirements.response;
+    } else {
+      const { accepted, resource, extensions } = requirements;
+      paymentInfo.amount = this.chargeAmount(accepted, quoteData.payment_request.amount);
+      const signed = await this.signPaymentAuthorization(paymentInfo, accepted, resource, extensions);
+      fundResp = await this.makePaidRequest(signed, path, payload, quoteData.context.quote_id);
+    }
 
     if (!fundResp.ok) {
       await this.failFromResponse('Failed to fund compute goal', fundResp);
@@ -3449,7 +3539,7 @@ export class OneShot {
    * The refusal is read at the top level or inside a JSON-RPC error's data.
    * Never retry a spent nonce on a write: the first delivery may already have executed it.
    * Callers supply replayable JSON bodies and retain their original abort/deadline signal. */
-  private async fetchApi(url: string, init: RequestInit, options?: { singleAttempt?: boolean }): Promise<Response> {
+  private async fetchApi(url: string, init: RequestInit, options?: { singleAttempt?: boolean; subscription?: boolean }): Promise<Response> {
     let requestHeaders = init.headers;
     let refreshState: ProofHeaders[typeof LOCAL_REFRESH_STATE];
     if (requestHeaders && typeof requestHeaders === 'object' && !(requestHeaders instanceof Headers) && !Array.isArray(requestHeaders)) {
@@ -3496,15 +3586,17 @@ export class OneShot {
       fetch(url, proof || options?.singleAttempt
         ? { ...init, headers: OneShot.singleDelivery(headers), keepalive: false }
         : (headers === init.headers ? init : { ...init, headers }));
-    const response = await deliver(requestHeaders);
+    let response = await deliver(requestHeaders);
     if (options?.singleAttempt || response.status !== 401 || !proof || this._accessToken) return response;
     if (!sameOrigin || (response.url && new URL(response.url).origin !== origin)) return response;
 
+    const refusalText = options?.subscription ? await readSubscriptionBody(response, init.signal) : undefined;
+    if (refusalText !== undefined) response = new Response(refusalText, response);
     let scope: string;
     let serverTime: number | undefined;
     try {
       type Refusal = { error?: unknown; message?: unknown; server_time?: unknown };
-      const json = await response.clone().json() as (Refusal & { jsonrpc?: unknown }) | null;
+      const json = (refusalText === undefined ? await response.clone().json() : JSON.parse(refusalText)) as (Refusal & { jsonrpc?: unknown }) | null;
       // A2A reports the proof middleware's refusal as the data of a JSON-RPC error.
       const wrapped = json?.jsonrpc === '2.0' ? (json.error as { data?: Refusal | null } | null)?.data : undefined;
       const body = wrapped ?? json;
@@ -4003,22 +4095,39 @@ export class OneShot {
     return this.readReliabilityJson(`/v1/settlements/${encodeURIComponent(settlementId)}`, true);
   }
 
-  private async executeToolRequest<T>(endpoint: string, options: ToolOptions & Record<string, unknown>, quoteId?: string): Promise<T> {
+  private async executeToolRequest<T>(
+    endpoint: string,
+    options: ToolOptions & Record<string, unknown>,
+    quoteId?: string,
+    outerContext?: ToolRequestContext,
+  ): Promise<T> {
     // LinkedIn writes act through a human's account and cannot be recalled: always keyed.
     const reliable = /(?:^|\/v1\/tools\/)(lookup\/person-(profile|email|email-status|posts)|lookup\/place-permits|lookup\/company-(profile|private-raises|fund-holdings)|find\/(person|business)|web-read|search|solve|predict|linkedin\/(reply|message|profile-view|react|invite(?:\/withdraw)?))$/.test(endpoint);
     const key = options.idempotencyKey ?? (reliable ? ethers.hexlify(ethers.randomBytes(16)) : undefined);
+    return this.withToolDeadline(options, key, async (signal, context) => {
+      if (key) options.onRequestCreated?.({ idempotencyKey: key });
+      return markUntrusted(await this.executeToolRequestImpl<T>(endpoint, { ...options, idempotencyKey: key, signal }, quoteId, context), endpoint);
+    }, undefined, outerContext);
+  }
+
+  private async withToolDeadline<T>(
+    options: ToolOptions,
+    key: string | undefined,
+    run: (signal: AbortSignal, context: ToolRequestContext) => Promise<T>,
+    cancellationError?: () => OneShotError,
+    context: ToolRequestContext = { phase: 'initialization' },
+  ): Promise<T> {
     if (options.totalTimeoutMs !== undefined && (!Number.isFinite(options.totalTimeoutMs) || options.totalTimeoutMs <= 0)) {
       throw new ValidationError('totalTimeoutMs must be positive', 'totalTimeoutMs');
     }
     const scope = deadlineScope(options.signal, options.totalTimeoutMs);
-    const context: { phase: string; requestId?: string; receiptId?: string } = { phase: 'initialization' };
     const started = Date.now();
     try {
       if (scope.signal.aborted) throw new OneShotError('Operation cancelled');
-      if (key) options.onRequestCreated?.({ idempotencyKey: key });
-      return markUntrusted(await abortable(this.executeToolRequestImpl<T>(endpoint, { ...options, idempotencyKey: key, signal: scope.signal }, quoteId, context), scope.signal), endpoint);
+      return await abortable(run(scope.signal, context), scope.signal);
     } catch (error) {
       if (scope.timedOut()) throw new RequestTimeoutError(Date.now() - started, context.phase, key, context.requestId, context.receiptId);
+      if (scope.signal.aborted && cancellationError) throw cancellationError();
       if (error instanceof Error) Object.assign(error, { idempotencyKey: key,
         ...(context.requestId ? { requestId: context.requestId } : {}),
         receiptId: context.receiptId, phase: context.phase });
@@ -4030,7 +4139,7 @@ export class OneShot {
     endpoint: string,
     options: ToolOptions & Record<string, unknown>,
     quoteId?: string,
-    context: { phase: string; requestId?: string; receiptId?: string } = { phase: "initialization" },
+    context: ToolRequestContext = { phase: 'initialization' },
   ): Promise<T> {
     const { timeout, totalTimeoutMs, onRequestCreated, onAccepted, signal, onStatusUpdate, wait = true, waitForPhones, phoneTimeoutSec, idempotencyKey, approvalId, maxCost, ...payload } = options;
     const extraHeaders = {
@@ -4111,7 +4220,7 @@ export class OneShot {
         this.checkAbortBeforePayment(signal);
         context.phase = 'payment';
         const signed = await this.signPaymentAuthorization(paymentInfo, accepted, resource, extensions);
-        this.checkAbortBeforePayment(signal);
+        this.checkAbortBeforePayment(signal, signed.reservation);
         context.phase = 'submission';
         response = await this.makePaidRequest(signed, endpoint, payload, quoteId, signal, undefined, extraHeaders);
       }
@@ -4157,26 +4266,35 @@ export class OneShot {
     return (result.data ?? result) as T;
   }
 
-  /** Shared quote-to-pay flow; callers own post-202 handling because some tools poll and others return directly. */
-  private async runQuoteToPay<Q extends { quote_id: string }>(cfg: {
-    endpoint: string;
-    payload: Record<string, unknown>;
-    signal?: AbortSignal;
-    maxCost?: number;
-    quoteTimeoutMs?: number;
-    execTimeoutMs?: number;
-    expectMsg: string;
-    totalOf: (ctx: Q) => string;
-    onQuote: (ctx: Q) => void;
-    on400?: (resp: Response) => Promise<void>;
-    /** Release a policy-held call (ToolOptions.approvalId). */
-    approvalId?: string;
-    /** Reuse an already fetched quote and preserve submission identity on both legs. */
-    quoteResponse?: Response;
-    extraHeaders?: Record<string, string>;
-  }): Promise<{ context: Q; execResp: Response }> {
-    await this.ensureBudgetsSynced();
+  private submitQuotedJob<Q extends { quote_id: string }, T>(
+    options: ToolOptions,
+    config: Omit<QuoteToPayOptions<Q>, 'expectMsg'> & { pollTimeoutSec: number; failureMessage: string; logLabel: string },
+  ): Promise<T | AsyncJobResult> {
+    const { pollTimeoutSec, failureMessage, logLabel, ...quote } = config;
+    return this.withToolDeadline(options, options.idempotencyKey, async (signal, context) => {
+      context.phase = 'quote';
+      const { execResp } = await this.runQuoteToPay({
+        ...quote, signal, maxCost: options.maxCost, approvalId: options.approvalId, expectMsg: 'Expected 402 for quote',
+      }, context);
+      context.phase = 'response';
+      if (execResp.status !== 202) await this.failFromResponse(failureMessage, execResp);
+      const result = await execResp.json() as AsyncJobResult;
+      context.requestId = result.request_id;
+      context.receiptId = result.receipt_id;
+      this.log(`${logLabel}: ${result.request_id}`);
+      if (options.wait === false || !result.request_id) return result;
+      context.phase = 'polling';
+      return this.pollJob<T>(result.request_id, options.timeout ?? pollTimeoutSec, signal, options.onStatusUpdate);
+    }, () => new OneShotError('Operation cancelled'));
+  }
 
+  /** Shared quote-to-pay flow; callers own post-202 handling because some tools poll and others return directly. */
+  private async runQuoteToPay<Q extends { quote_id: string }>(cfg: QuoteToPayOptions<Q>, context?: ToolRequestContext): Promise<{ context: Q; execResp: Response }> {
+    if (context && (this._budgets || this._alertEmail)) context.phase = 'budget_sync';
+    await this.ensureBudgetsSynced();
+    this.checkAbortBeforePayment(cfg.signal);
+
+    if (context) context.phase = 'quote';
     const approval = { ...cfg.extraHeaders, ...this.approvalHeader(cfg.approvalId) };
     const quoteResp = cfg.quoteResponse ?? await this.makeRequest(
       cfg.endpoint, cfg.payload, undefined, undefined,
@@ -4196,12 +4314,14 @@ export class OneShot {
       payment_request: { chain_id: number; token_address: string; amount: string; recipient: string };
     };
 
+    this.checkAbortBeforePayment(cfg.signal);
     cfg.onQuote(quoteData.context);
     this.assertWithinMaxCost(cfg.totalOf(quoteData.context), cfg.maxCost);
     this.assertWithinBudget(cfg.totalOf(quoteData.context));
 
     if (this._accessToken) {
       this.checkAbortBeforePayment(cfg.signal);
+      if (context) context.phase = 'submission';
       const execResp = await this.retryAsCreditsSession(
         quoteData as unknown as Record<string, unknown>, cfg.endpoint, cfg.payload, quoteData.context.quote_id, cfg.signal, cfg.execTimeoutMs, approval,
       );
@@ -4218,16 +4338,28 @@ export class OneShot {
       token: { address: quoteData.payment_request.token_address, symbol: 'USDC', decimals: 6 }
     };
 
+    if (context) context.phase = 'payment';
     this.checkAbortBeforePayment(cfg.signal);
-    const { accepted, resource, extensions } = await this.getAcceptedRequirements(
+    const requirements = await this.getAcceptedRequirements(
       quoteResp, cfg.endpoint, cfg.payload, quoteData.context.quote_id, cfg.signal, approval,
+      Boolean(cfg.probeKeyedReplay && approval['Idempotency-Key']),
     );
+    if (requirements.response) {
+      return { context: quoteData.context, execResp: requirements.response };
+    }
+    const { accepted, resource, extensions } = requirements;
     paymentInfo.amount = this.chargeAmount(accepted, quoteData.payment_request.amount);
     this.assertWithinMaxCost(paymentInfo.amount, cfg.maxCost);
+    const submitPayment = (payment: SignedPayment) => {
+      this.checkAbortBeforePayment(cfg.signal, payment.reservation);
+      if (context) context.phase = 'submission';
+      return this.makePaidRequest(
+        payment, cfg.endpoint, cfg.payload, quoteData.context.quote_id, cfg.signal, cfg.execTimeoutMs, approval,
+      );
+    };
+    this.checkAbortBeforePayment(cfg.signal);
     const signed = await this.signPaymentAuthorization(paymentInfo, accepted, resource, extensions);
-    const execResp = await this.makePaidRequest(
-      signed, cfg.endpoint, cfg.payload, quoteData.context.quote_id, cfg.signal, cfg.execTimeoutMs, approval,
-    );
+    const execResp = await submitPayment(signed);
 
     return { context: quoteData.context, execResp };
   }
@@ -4747,8 +4879,9 @@ export class OneShot {
     catch (error) { transportDeadline?.close(); throw error; }
   }
 
-  private checkAbortBeforePayment(signal?: AbortSignal): void {
+  private checkAbortBeforePayment(signal?: AbortSignal, reservation?: UsdcReservation): void {
     if (signal?.aborted) {
+      this.releaseUsdcReservation(reservation);
       throw new OneShotError('Operation cancelled before payment');
     }
   }
@@ -4966,19 +5099,27 @@ export class OneShot {
     quoteId: string,
     signal?: AbortSignal,
     extraHeaders?: Record<string, string>,
-  ): Promise<{
-    accepted: PaymentRequirements;
-    resource?: { url: string; description?: string; mimeType?: string };
-    extensions?: Record<string, unknown>;
-  }> {
+    probeKeyedReplay = false,
+  ): Promise<
+    | {
+        accepted: PaymentRequirements;
+        resource?: { url: string; description?: string; mimeType?: string };
+        extensions?: Record<string, unknown>;
+        response?: undefined;
+      }
+    | { response: Response }
+  > {
     const header = initialResp.headers.get('payment-required');
-    if (header) {
+    if (header && !probeKeyedReplay) {
       return this.parsePaymentRequired(header);
     }
-    // Carries X-Approval-Id: a policy-held call's probe must reach the 402,
-    // not be held again.
+    // Carries X-Approval-Id and Idempotency-Key so a policy-held probe reaches x402
+    // and a keyed retry can short-circuit on a replayed or non-402 server response.
     const probeResp = await this.makeRequest(endpoint, payload, undefined, quoteId, signal, undefined, extraHeaders);
-    return this.parsePaymentRequired(probeResp.headers.get('payment-required'));
+    if (probeResp.status !== 402) {
+      return { response: probeResp };
+    }
+    return this.parsePaymentRequired(probeResp.headers.get('payment-required') ?? header);
   }
 
   private async signPaymentAuthorization(

@@ -37,7 +37,7 @@ const agent = new OneShot({ privateKey: process.env.AGENT_PRIVATE_KEY! });
 for await (const event of agent.subscribeToTask(process.env.TASK_ID!)) console.log(event.kind, event.status.state);
 ```
 
-The platform `/a2a/rpc` subscription uses the client's read proof or access token and yields the initial Task and status updates. It stops at a terminal event or server EOF (at most five minutes). EOF need not mean completion; reconnect explicitly. A clock-window proof refusal before the stream opens is retried once with a corrected proof, inside the same deadline. Per-soul subscriptions are unsupported. Pass `{ signal }` to abort a pending read, or `break` to close the stream. HTTP failures without a JSON-RPC error throw `ToolError`. Responses containing a JSON-RPC error throw `A2AError` with `code` and optional `data`, including a missing-task HTTP 404 response.
+The platform `/a2a/rpc` subscription uses the client's read proof or access token and yields the initial Task and status updates. It stops at a terminal event or server EOF (at most five minutes). EOF need not mean completion; reconnect explicitly. A clock-window proof refusal before the stream opens is retried once with a corrected proof, inside the same deadline. Per-soul subscriptions are unsupported. Pass `{ signal }` to abort while opening the subscription or reading events, or `break` to close the stream. The opening deadline covers signing, response headers and non-SSE error bodies. HTTP failures without a JSON-RPC error throw `ToolError`. Responses containing a JSON-RPC error throw `A2AError` with `code` and optional `data`, including a missing-task HTTP 404 response.
 
 ## What it does
 | Area | Methods |
@@ -164,8 +164,8 @@ Paid-tool `ToolError`s expose `requestId`, `code`, `outcome` (`failed`, `refused
 - An abort rejects with `OneShotError('Operation cancelled')` for `commerceBuy`,
   `voice`, `sms`, `build`, `refineBuild`, `updateBuild` and `browser`; the other
   calls reject with the signal's `reason`. Handle both.
-- `timeout` is how long you wait, in seconds. It never limits the job.
-  `agent.tool()` uses the manifest timeout (Company Dossier: 1020 seconds), or 120 seconds when absent. Typed methods share it unless they specify their own default: `research()` defaults to 180 seconds for `quick` (or omitted) depth and 600 seconds for `deep`. An explicit `timeout` wins.
+- `email`, `compute`, `commerceBuy`, `build`, `refineBuild` and `updateBuild` accept `totalTimeoutMs` for the whole call, including lookup, budget sync, quoting, signing, payment, reading the response and polling (`compute` returns on 202 without polling). On expiry, check `RequestTimeoutError.requestId` and `receiptId` before retrying. `wait: false` skips only polling.
+- `timeout` limits polling in seconds, not the job. `agent.tool()` uses the manifest timeout (Company Dossier: 1020 seconds), or 120 seconds when absent. Typed methods share it unless they specify their own default: `research()` defaults to 180 seconds for `quick` (or omitted) depth and 600 seconds for `deep`. An explicit `timeout` wins.
 - `browser()` waits up to 1,920 seconds by default: the worker's 1,800-second execution window plus 120 seconds for settlement. MCP inherits this default. An explicit `timeout` can shorten the wait; `wait: false` and cancellation still stop waiting without stopping an accepted job.
 - `compute({ ..., onQuote })` exposes `price.hires`: each bound soul's public `display_name` and `soul_slug`, `service_name` and `service_slug`, nullable `need`, and server-read fixed `price_usd`. A `specialist` entry in `requirements` carries the unmatched `need` and the owner's `question`; starting the goal proceeds without that specialist.
 - Goals run longer than calls. Watch one with `waitForComputeGoal`:

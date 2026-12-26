@@ -1,3 +1,4 @@
+import { abortable } from './deadline';
 import { OneShotError, ToolError } from './errors';
 
 export type A2ATaskEvent = {
@@ -70,21 +71,40 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
   });
 }
 
+export async function readSubscriptionBody(response: Response, signal?: AbortSignal | null): Promise<string> {
+  const reader = response.body?.getReader();
+  try {
+    signal?.throwIfAborted();
+    if (!reader) return '';
+    const decoder = new TextDecoder();
+    let text = '';
+    while (true) {
+      const reading = reader.read();
+      const { done, value } = await (signal ? abortable(reading, signal) : reading);
+      signal?.throwIfAborted();
+      if (done) return text + decoder.decode();
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    void reader?.cancel().catch(() => {});
+    reader?.releaseLock();
+  }
+}
+
 /** One bounded platform connection; never retries or reconnects. */
 export async function* taskEvents(response: Response, signal?: AbortSignal, deadlineMs = SUBSCRIPTION_DEADLINE_MS): AsyncGenerator<A2ATaskEvent> {
-  try {
-    if (!isEventStream(response)) {
-      const text = await response.text();
-      let body: { error?: { message: string; code: number; data?: unknown } } | null = null;
-      try { body = JSON.parse(text); } catch (error) { if (response.ok) throw error; }
-      if (typeof body?.error?.message === 'string' && typeof body.error.code === 'number') {
-        throw new A2AError(body.error.message, body.error.code, body.error.data);
-      }
-      if (!response.ok) {
-        throw new ToolError('Task subscription failed', response.status, text, response.headers.get('retry-after'));
-      }
-      throw new OneShotError('Expected a task subscription SSE response');
+  if (!isEventStream(response)) {
+    const text = await readSubscriptionBody(response, signal);
+    let body: { error?: { message: string; code: number; data?: unknown } } | null = null;
+    try { body = JSON.parse(text); } catch (error) { if (response.ok) throw error; }
+    if (typeof body?.error?.message === 'string' && typeof body.error.code === 'number') {
+      throw new A2AError(body.error.message, body.error.code, body.error.data);
     }
+    if (!response.ok) {
+      throw new ToolError('Task subscription failed', response.status, text, response.headers.get('retry-after'));
+    }
+    throw new OneShotError('Expected a task subscription SSE response');
+  } else {
     if (!response.body) throw new OneShotError('Missing task subscription body');
     for await (const data of sseData(response.body, signal, deadlineMs)) {
       signal?.throwIfAborted();
@@ -97,7 +117,5 @@ export async function* taskEvents(response: Response, signal?: AbortSignal, dead
       yield event;
       if ((event.kind === 'status-update' && event.final) || ['completed', 'failed', 'canceled'].includes(event.status.state)) return;
     }
-  } finally {
-    if (response.body && !response.body.locked) await response.body.cancel().catch(() => {});
   }
 }
