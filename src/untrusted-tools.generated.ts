@@ -199,6 +199,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   "research/company_motor_carrier",
   "research/company_nonprofit_status",
   "research/company_profile",
+  "research/company_sanctions",
   "research/company_sba_loans",
   "research/company_vat_registration",
   "research/compound_hazards",
