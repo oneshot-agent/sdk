@@ -813,7 +813,10 @@ export class OneShot {
     return response.json() as Promise<DomainPoolStatusResult>;
   }
 
-  async research(options: ResearchToolOptions): Promise<ResearchResult> {
+  async research(options: ResearchToolOptions & { wait: false }): Promise<AsyncJobResult>;
+  async research(options: ResearchToolOptions & { wait?: true }): Promise<ResearchResult>;
+  async research(options: ResearchToolOptions): Promise<ResearchResult | AsyncJobResult>;
+  async research(options: ResearchToolOptions): Promise<ResearchResult | AsyncJobResult> {
     this.validate(options.topic, 'topic');
     // Research runs 2-10 minutes; match the worker's depth duration unless the caller sets timeout.
     const defaultTimeout = options.depth === 'deep' ? 600 : 180;
@@ -865,11 +868,15 @@ export class OneShot {
     return this.tool('lookup/person-profile', { ...payload, include_phone: includePhone });
   }
 
-  async companyFind(options: CompanyFindOptions = {}): Promise<CompanyFindResult> {
+  async companyFind(options?: CompanyFindOptions & { wait?: true }): Promise<CompanyFindResult>;
+  async companyFind(options?: CompanyFindOptions): Promise<CompanyFindResult | AsyncJobResult>;
+  async companyFind(options: CompanyFindOptions = {}): Promise<CompanyFindResult | AsyncJobResult> {
     return this.tool('find/company', { ...options, limit: options.limit ?? 10 });
   }
 
-  async companyProfile(options: CompanyProfileOptions): Promise<CompanyProfileResult> {
+  async companyProfile(options: CompanyProfileOptions & { wait?: true }): Promise<CompanyProfileResult>;
+  async companyProfile(options: CompanyProfileOptions): Promise<CompanyProfileResult | AsyncJobResult>;
+  async companyProfile(options: CompanyProfileOptions): Promise<CompanyProfileResult | AsyncJobResult> {
     if (!options.domain && !options.name && !options.linkedin_url && !options.ticker) {
       throw new ValidationError('At least one of domain, name, linkedin_url, or ticker is required', 'identifier');
     }
@@ -880,7 +887,9 @@ export class OneShot {
    * Discover local businesses (restaurants, contractors, practices) by
    * category/keywords × location. Flat price per search, not per row.
    */
-  async businessFind(options: BusinessFindOptions): Promise<BusinessFindResult> {
+  async businessFind(options: BusinessFindOptions & { wait?: true }): Promise<BusinessFindResult>;
+  async businessFind(options: BusinessFindOptions): Promise<BusinessFindResult | AsyncJobResult>;
+  async businessFind(options: BusinessFindOptions): Promise<BusinessFindResult | AsyncJobResult> {
     if (!options.location || options.location.length === 0) {
       throw new ValidationError('location is required (e.g. ["Austin, TX"])', 'location');
     }
@@ -895,7 +904,9 @@ export class OneShot {
    * category and operating status. A miss resolves with `found: false`
    * (a completed job), never a rejection.
    */
-  async businessResolve(options: BusinessResolveOptions): Promise<BusinessResolveResult> {
+  async businessResolve(options: BusinessResolveOptions & { wait?: true }): Promise<BusinessResolveResult>;
+  async businessResolve(options: BusinessResolveOptions): Promise<BusinessResolveResult | AsyncJobResult>;
+  async businessResolve(options: BusinessResolveOptions): Promise<BusinessResolveResult | AsyncJobResult> {
     this.validate(options.name, 'name');
     if (!options.address && !options.city && !options.postal_code && !options.phone) {
       throw new ValidationError('name plus at least one of address, city, postal_code, or phone is required', 'address');
@@ -1113,14 +1124,14 @@ export class OneShot {
     if (holdMinutes) payload.max_hold_minutes = holdMinutes;
     if (options.consent) payload.consent = options.consent;
 
-    const { execResp: callResp } = await this.runQuoteToPay<VoiceQuote>({
+    const result = await this.submitQuotedJob<VoiceQuote, VoiceCallResult>(options, {
       endpoint: '/v1/tools/voice/call',
       payload,
       extraHeaders: this.idempotencyHeader(options.idempotencyKey),
-      signal: options.signal,
-      maxCost: options.maxCost,
-      approvalId: options.approvalId,
-      expectMsg: 'Expected 402 for quote',
+      // Wait for the longest the call may run, hold included, plus two minutes to dial and settle.
+      pollTimeoutSec: ((options.max_duration_minutes ?? 10) + (holdMinutes ?? 0)) * 60 + 120,
+      failureMessage: 'Voice call initiation failed',
+      logLabel: 'Call initiated',
       totalOf: (ctx) => ctx.total,
       onQuote: (ctx) => this.log(`Voice quote: $${ctx.total} for ${ctx.estimated_duration_minutes}min call`),
       on400: async (resp) => {
@@ -1135,19 +1146,7 @@ export class OneShot {
       },
     });
 
-    if (callResp.status !== 202) {
-      await this.failFromResponse('Voice call initiation failed', callResp);
-    }
-
-    const result = await callResp.json() as { request_id: string; status: string };
-    this.log(`Call initiated: ${result.request_id}`);
-
-    if (options.wait !== false && result.request_id) {
-      // Wait for the longest the call may run, hold included, plus two minutes to dial and settle.
-      const timeout = options.timeout ?? ((options.max_duration_minutes ?? 10) + (holdMinutes ?? 0)) * 60 + 120;
-      return this.pollJob(result.request_id, timeout, options.signal, options.onStatusUpdate, undefined, 'voice');
-    }
-    return markUntrusted(result, 'voice') as VoiceCallResult;
+    return markUntrusted(result, 'voice');
   }
 
   /**
@@ -1162,7 +1161,10 @@ export class OneShot {
    * console.log(result.status);
    * ```
    */
-  async sms(options: SmsOptions): Promise<SmsSendResult> {
+  async sms(options: SmsOptions & { wait: false }): Promise<AsyncJobResult>;
+  async sms(options: SmsOptions & { wait?: true }): Promise<SmsSendResult>;
+  async sms(options: SmsOptions): Promise<SmsSendResult | AsyncJobResult>;
+  async sms(options: SmsOptions): Promise<SmsSendResult | AsyncJobResult> {
     this.validate(options.message, 'message');
     this.validate(options.to_number, 'to_number');
 
@@ -1216,13 +1218,13 @@ export class OneShot {
       await this.failFromResponse('SMS send failed', sendResp);
     }
 
-    const result = await sendResp.json() as { request_id: string; status: string };
+    const result = await sendResp.json() as AsyncJobResult;
     this.log(`SMS queued: ${result.request_id}`);
 
     if (options.wait !== false && result.request_id) {
       return this.pollJob(result.request_id, options.timeout ?? 60, options.signal, options.onStatusUpdate);
     }
-    return result as unknown as SmsSendResult;
+    return result;
   }
 
   /**
@@ -1350,17 +1352,17 @@ export class OneShot {
     if (options.max_steps) payload.max_steps = options.max_steps;
     if (options.max_wait_minutes !== undefined) payload.max_wait_minutes = options.max_wait_minutes;
 
-    const { execResp } = await this.runQuoteToPay<BrowserQuote>({
+    const result = await this.submitQuotedJob<BrowserQuote, BrowserResult>(options, {
       endpoint: '/v1/tools/browser',
       payload,
       extraHeaders: this.idempotencyHeader(options.idempotencyKey),
       probeKeyedReplay: true,
-      signal: options.signal,
-      maxCost: options.maxCost,
-      approvalId: options.approvalId,
       // Browser analysis can be slow server-side; bound the quote leg client-side.
       quoteTimeoutMs: 120000,
-      expectMsg: 'Expected 402 for quote',
+      // The task may run for max_wait_minutes; the poll allows two more for the result to be saved.
+      pollTimeoutSec: (options.max_wait_minutes ?? 30) * 60 + 120,
+      failureMessage: 'Browser task initiation failed',
+      logLabel: 'Browser task initiated',
       totalOf: (ctx) => ctx.estimated_cost,
       onQuote: (ctx) => this.log(`Browser quote: $${ctx.estimated_cost} for ~${ctx.estimated_steps} steps`),
       on400: async (resp) => {
@@ -1369,18 +1371,7 @@ export class OneShot {
       },
     });
 
-    if (execResp.status !== 202) {
-      await this.failFromResponse('Browser task initiation failed', execResp);
-    }
-
-    const result = await execResp.json() as { request_id: string; status: string };
-    this.log(`Browser task initiated: ${result.request_id}`);
-
-    if (options.wait !== false && result.request_id) {
-      // The task may run for max_wait_minutes; the poll allows two more for the result to be saved.
-      return this.pollJob(result.request_id, options.timeout ?? (options.max_wait_minutes ?? 30) * 60 + 120, options.signal, options.onStatusUpdate, undefined, 'browser');
-    }
-    return markUntrusted(result, 'browser') as BrowserResult;
+    return markUntrusted(result, 'browser');
   }
 
   /**
@@ -1485,8 +1476,15 @@ export class OneShot {
    */
   async deleteBrowserProfile(profileId: string): Promise<void> {
     this.validate(profileId, 'profileId');
+    if (
+      typeof profileId !== 'string' || /[\s/?#\\\p{Cc}\p{Cs}]/u.test(profileId) ||
+      /%(?:25)*(?:[01][0-9a-f]|2f|5c|3f|23|7f)/i.test(profileId) ||
+      /^(?:\.|%(?:25)*2e){1,2}$/i.test(profileId)
+    ) {
+      throw new ValidationError('Invalid browser profile ID', 'profileId');
+    }
 
-    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/browser/profiles/${profileId}`, {
+    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/browser/profiles/${encodeURIComponent(profileId)}`, {
       method: 'DELETE',
       headers: await this.signedReadHeaders(),
     });
@@ -1595,7 +1593,10 @@ export class OneShot {
   async linkedinSync(options: LinkedInSyncOptions): Promise<LinkedInSyncRunResult> {
     this.validate(options.accountId, 'accountId');
     const { accountId, mode, maxPages, ...rest } = options;
-    return this.tool('linkedin/sync', { ...rest, account_id: accountId, ...(mode ? { mode } : {}), ...(maxPages ? { max_pages: maxPages } : {}), timeout: options.timeout ?? 600 });
+    if (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 10)) {
+      throw new ValidationError('maxPages must be an integer between 1 and 10', 'maxPages');
+    }
+    return this.tool('linkedin/sync', { ...rest, account_id: accountId, ...(mode ? { mode } : {}), ...(maxPages !== undefined ? { max_pages: maxPages } : {}), timeout: options.timeout ?? 600 });
   }
 
   /** Send an invitation through the connected account (default cap: 25/day). */
@@ -2100,8 +2101,15 @@ export class OneShot {
    */
   async markNotificationRead(notificationId: string): Promise<void> {
     this.validate(notificationId, 'notificationId');
+    if (
+      typeof notificationId !== 'string' || /[\s/?#\\\p{Cc}\p{Cs}]/u.test(notificationId) ||
+      /%(?:25)*(?:[01][0-9a-f]|2f|5c|3f|23|7f)/i.test(notificationId) ||
+      /^(?:\.|%(?:25)*2e){1,2}$/i.test(notificationId)
+    ) {
+      throw new ValidationError('Invalid notification ID', 'notificationId');
+    }
 
-    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/notifications/${notificationId}/read`, {
+    const response = await this.fetchApi(`${this.baseUrl}/v1/tools/notifications/${encodeURIComponent(notificationId)}/read`, {
       method: 'PATCH',
       headers: await this.signedReadHeaders('write')
     });
@@ -2293,11 +2301,11 @@ export class OneShot {
           options.onQuote?.(ctx);
         },
         on400: async (resp) => {
-          const errorData = await resp.json() as { error: string; message: string };
+          const errorData = await resp.json() as { error: string; message?: string; details?: unknown };
           if (errorData.error === 'content_blocked') {
-            throw new ContentBlockedError(errorData.message, []);
+            throw new ContentBlockedError(errorData.message || 'Content blocked', []);
           }
-          throw new ValidationError(errorData.message || 'Invalid request', 'request');
+          throw new ValidationError(errorData.message || 'Invalid request', 'request', errorData.details);
         },
       }, context);
 
@@ -4048,6 +4056,9 @@ export class OneShot {
   }
 
   private maxCostHeader(maxCost?: number): Record<string, string> | undefined {
+    if (maxCost !== undefined && !Number.isFinite(maxCost)) {
+      throw new ValidationError('maxCost must be finite', 'maxCost');
+    }
     if (!maxCost || maxCost <= 0) return undefined;
     return { 'X-Max-Cost-USDC': maxCost.toString() };
   }
@@ -4281,6 +4292,9 @@ export class OneShot {
       const result = await execResp.json() as AsyncJobResult;
       context.requestId = result.request_id;
       context.receiptId = result.receipt_id;
+      if (result.request_id) {
+        options.onAccepted?.({ request_id: result.request_id, receipt_id: result.receipt_id, idempotencyKey: options.idempotencyKey });
+      }
       this.log(`${logLabel}: ${result.request_id}`);
       if (options.wait === false || !result.request_id) return result;
       context.phase = 'polling';
@@ -4290,6 +4304,7 @@ export class OneShot {
 
   /** Shared quote-to-pay flow; callers own post-202 handling because some tools poll and others return directly. */
   private async runQuoteToPay<Q extends { quote_id: string }>(cfg: QuoteToPayOptions<Q>, context?: ToolRequestContext): Promise<{ context: Q; execResp: Response }> {
+    const maxCostHeader = this.maxCostHeader(cfg.maxCost);
     if (context && (this._budgets || this._alertEmail)) context.phase = 'budget_sync';
     await this.ensureBudgetsSynced();
     this.checkAbortBeforePayment(cfg.signal);
@@ -4298,7 +4313,7 @@ export class OneShot {
     const approval = { ...cfg.extraHeaders, ...this.approvalHeader(cfg.approvalId) };
     const quoteResp = cfg.quoteResponse ?? await this.makeRequest(
       cfg.endpoint, cfg.payload, undefined, undefined,
-      cfg.signal, cfg.quoteTimeoutMs, { ...this.maxCostHeader(cfg.maxCost), ...approval },
+      cfg.signal, cfg.quoteTimeoutMs, { ...maxCostHeader, ...approval },
     );
 
     if (quoteResp.status === 400 && cfg.on400) {

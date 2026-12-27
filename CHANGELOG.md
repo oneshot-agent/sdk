@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `voice()` now enforces `totalTimeoutMs` from quote through polling and preserves known request and receipt IDs on timeout (#5120).
+- `browser()` now honors `totalTimeoutMs` from quote through polling. After acceptance, `RequestTimeoutError` includes the known request and receipt IDs (#5119).
 - `subscribeToTask` now stops waiting on caller abort or the opening deadline even if the transport stalls on response headers or a non-SSE error body (#5079).
 - `ActionPolicy` types the outbound limits the policy endpoint already accepts and returns: `daily_caps` (`per_agent` and `per_goal` caps for `email`, `sms`, `voice`, `linkedin` and `commerce`) and `quiet_hours` (`start`, `end`), each also `null`. `per_agent` and `per_goal` may each be `null` too, which the API saves as an omitted scope. `agent.policy.set` and `agent.policy.get` no longer need a cast for them. Adds `OutboundChannel`, `OutboundChannelCaps`, `ActionPolicyDailyCaps` and `ActionPolicyQuietHours` (#5010).
 - `subscribeToTask` no longer waits for the transport to finish cancelling when iteration ends at a terminal event, `break` or an error: it requests cancellation once, releases the stream and ignores a later cancellation failure. A connection whose cancellation never settles used to hang the iterator and keep the stream locked (#4994).

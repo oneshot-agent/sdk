@@ -1896,6 +1896,11 @@ export interface ComputeOptions extends ToolOptions {
   onQuote?: (quote: ComputeQuote) => void;
 }
 
+type ComputeEvidenceRequirement = {
+  verifier: { name: string; email?: string; phone?: string; timezone?: string };
+  accepts: string;
+};
+
 export type ComputeDoneCheck =
   /** At least `at_least` calls of `tool` that reached `status` (default `completed`). */
   | { kind: 'count'; of: 'tasks'; tool: string; status?: 'completed' | 'failed'; at_least: number }
@@ -1905,19 +1910,17 @@ export type ComputeDoneCheck =
   | { kind: 'count'; of: 'emails'; status?: 'sent' | 'delivered' | 'opened'; at_least: number }
   /** The latest completed result of `tool`, at `path` (dot-separated; omit for the whole result). Give `equals` or `at_least`. */
   | { kind: 'tool_result'; tool: string; path?: string; equals?: string | number | boolean; at_least?: number }
-  /** Every case of the goal is in one of `finished_states` (a state in `owner_required_for` also needs an owner in the record). `unreached` always counts as finished and is reported on its own. With no cases the check is not met. */
-  | { kind: 'cases'; finished_states: string[]; owner_required_for?: string[]; min_cases?: number }
+  /** `unreached` meets the state test. With `evidence`, every case also needs independent acceptance of its current revision. */
+  | { kind: 'cases'; finished_states: string[]; owner_required_for?: string[]; min_cases?: number; evidence?: ComputeEvidenceRequirement }
   /**
    * A named person accepts proof the agent submits (a document, photo, link or extracted fields). `verifier` needs an
    * email or a phone number. With `fields`, the proof's document is read first and a field that is missing or breaks
    * its constraint means the verifier is not asked.
    */
-  | {
+  | (ComputeEvidenceRequirement & {
     kind: 'evidence';
-    verifier: { name: string; email?: string; phone?: string; timezone?: string };
-    accepts: string;
     fields?: Array<{ name: string; description: string; type: 'string' | 'number' | 'boolean'; equals?: string | number | boolean; one_of?: string[]; at_least?: number; at_most?: number }>;
-  }
+  })
   /** No check can be written: you confirm with `confirmComputeGoal`. */
   | { kind: 'owner' };
 
@@ -1936,6 +1939,16 @@ export interface ComputeCheckResult {
 export type ComputeEndReason = 'check_passed' | 'limit_reached' | 'owner_confirmed' | 'check_failed' | 'budget_exhausted' | 'deadline_passed' | 'planner_failed' | 'impossible' | 'impossible_unverified' | 'connection_timeout' | 'tool_timeout' | 'setup_timeout' | 'runner_retired';
 
 export interface ComputeApprovals {
+  purchase_review?: {
+    proposal_id: string;
+    revision: number;
+    scope: string;
+    amount_usdc: number;
+    currency: 'USD';
+    expires_at: string;
+    finance: { name: string; email: string };
+    it: { name: string; email: string };
+  };
   /** Hold any single call whose cost exceeds this many USDC. */
   spend_over_usdc?: number;
   /** Hold every call of these tools, whatever the cost (e.g. ["commerce_buy", "physical_mail", "voice", "soul_hire"]). */
@@ -1944,7 +1957,7 @@ export interface ComputeApprovals {
 
 /** A connected system, or the agent's LinkedIn account, required by the scoped tools or read from the objective. */
 export interface ComputeRequirement {
-  family: 'crm' | 'ledger' | 'shipping' | 'tax' | 'procurement' | 'meetings' | 'mailbox' | 'files' | 'field_service' | 'matters' | 'client_work' | 'portfolio' | 'practice' | 'repository' | 'linkedin';
+  family: 'crm' | 'ledger' | 'shipping' | 'tax' | 'procurement' | 'meetings' | 'mailbox' | 'files' | 'field_service' | 'matters' | 'client_work' | 'portfolio' | 'practice' | 'calls' | 'helpdesk' | 'signatures' | 'repository' | 'linkedin';
   /** The product the objective names (e.g. "QuickBooks"); null when only the kind of system was named. */
   product: string | null;
   /** The system can be connected on OneShot right now. */
@@ -2269,6 +2282,7 @@ interface ComputeCaseRecord {
   next_action: string | null;
   due_date: string | null;
   evidence: string[];
+  verification?: { revision: string; submission_id: string | null; accepted_at: string | null };
   status: 'pending' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
   actual_usdc: number | null;
   value?: number | null;

@@ -190,7 +190,7 @@ export class RequestTimeoutError extends OneShotError {
 }
 
 export class ValidationError extends OneShotError {
-  constructor(message: string, public readonly field: string) {
+  constructor(message: string, public readonly field: string, public readonly details?: unknown) {
     super(message);
     this.name = 'ValidationError';
   }

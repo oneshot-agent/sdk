@@ -176,6 +176,6 @@ session skip protects retries from skipping a later target. `VoiceTool` accepts
 import `VoiceSessionTakeoverTool` from `langchain_oneshot` and call
 `VoiceSessionTakeoverTool(client=client).invoke({"id": session_id})`.
 
-For a bridge or session held by action policy, retry the same input with the
+For a voice call, bridge or session held by action policy, retry the same input with the
 returned `approval_id` after a human approves it. The adapter sends it as the
 approval header rather than part of the call payload.

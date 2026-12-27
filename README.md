@@ -74,7 +74,7 @@ do {
 
 - It pays in USDC on Base mainnet (`agent.chainId` is `8453`). Fund the wallet first.
 - A call costs what the quote says, or it does not run.
-- `maxCost` sets your ceiling. Above it, the SDK refuses to sign.
+- `maxCost` sets your ceiling. Above it, the SDK refuses to sign. Omit it or pass a finite number: `NaN` and either infinity raise `ValidationError` before submission.
 - `currency: 'ETH'` pays from ETH. The SDK swaps into USDC only when the wallet
   is short, buys `swapBufferMultiplier` × the charge (default 10) so one swap
   covers many calls. Calls in one process never double-swap. Run one process
@@ -164,7 +164,7 @@ Paid-tool `ToolError`s expose `requestId`, `code`, `outcome` (`failed`, `refused
 - An abort rejects with `OneShotError('Operation cancelled')` for `commerceBuy`,
   `voice`, `sms`, `build`, `refineBuild`, `updateBuild` and `browser`; the other
   calls reject with the signal's `reason`. Handle both.
-- `email`, `compute`, `commerceBuy`, `build`, `refineBuild` and `updateBuild` accept `totalTimeoutMs` for the whole call, including lookup, budget sync, quoting, signing, payment, reading the response and polling (`compute` returns on 202 without polling). On expiry, check `RequestTimeoutError.requestId` and `receiptId` before retrying. `wait: false` skips only polling.
+- `email`, `voice`, `compute`, `commerceBuy`, `browser`, `build`, `refineBuild` and `updateBuild` accept `totalTimeoutMs` for the whole call, including lookup, budget sync, quoting, signing, payment, reading the response and polling (`compute` returns on 202 without polling). On expiry, check `RequestTimeoutError.requestId` and `receiptId` before retrying. `wait: false` skips only polling.
 - `timeout` limits polling in seconds, not the job. `agent.tool()` uses the manifest timeout (Company Dossier: 1020 seconds), or 120 seconds when absent. Typed methods share it unless they specify their own default: `research()` defaults to 180 seconds for `quick` (or omitted) depth and 600 seconds for `deep`. An explicit `timeout` wins.
 - `browser()` waits up to 1,920 seconds by default: the worker's 1,800-second execution window plus 120 seconds for settlement. MCP inherits this default. An explicit `timeout` can shorten the wait; `wait: false` and cancellation still stop waiting without stopping an accepted job.
 - `compute({ ..., onQuote })` exposes `price.hires`: each bound soul's public `display_name` and `soul_slug`, `service_name` and `service_slug`, nullable `need`, and server-read fixed `price_usd`. A `specialist` entry in `requirements` carries the unmatched `need` and the owner's `question`; starting the goal proceeds without that specialist.
