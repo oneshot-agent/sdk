@@ -224,12 +224,14 @@ export class EmergencyNumberError extends OneShotError {
  * is raised — which is why the server answers 403 rather than 402.
  *
  * `reason` is 'daily' when cumulative UTC-day spend would cross the budget, or
- * 'per_transaction' when this single call is larger than the per-call cap.
+ * 'per_transaction' when this single call is larger than the per-call cap. It
+ * and the figures are undefined when the API withheld them: on a compute call
+ * sent without a proof. The per-call cap never resets, so do not assume 'daily'.
  */
 export class BudgetExceededError extends OneShotError {
   constructor(
     message: string,
-    public readonly reason: 'daily' | 'per_transaction',
+    public readonly reason?: 'daily' | 'per_transaction',
     public readonly cap?: number,
     public readonly spent?: number,
     public readonly charge?: number,

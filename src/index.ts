@@ -3963,7 +3963,7 @@ export class OneShot {
       const b = body.budget ?? {};
       return new BudgetExceededError(
         body.message ?? 'Agent spend budget exceeded',
-        b.reason === 'per_transaction' ? 'per_transaction' : 'daily',
+        b.reason === 'per_transaction' || b.reason === 'daily' ? b.reason : undefined,
         b.cap !== undefined ? parseFloat(b.cap) : undefined,
         b.spent !== undefined ? parseFloat(b.spent) : undefined,
         b.charge !== undefined ? parseFloat(b.charge) : undefined,

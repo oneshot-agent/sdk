@@ -521,6 +521,8 @@ export interface WebReadResult extends UntrustedContent {
   screenshot_url?: string;
   metadata?: { title: string; description: string; statusCode?: number };
   truncated?: boolean;
+  /** Present when the page could not be filtered safely: `markdown` is empty. */
+  content_withheld?: true;
   memo?: string;
   cost?: number;
 }
@@ -1093,8 +1095,10 @@ export interface InboxEmail extends UntrustedContent {
   subject: string;
   received_at: string;
   thread_id?: string;
-  body?: string;
-  body_html?: string;
+  body?: string | null;
+  body_html?: string | null;
+  /** Present when the HTML body could not be filtered safely: `body` is null, and `body_html` too unless it was filtered. */
+  content_withheld?: true;
   attachments?: Array<{
     filename: string;
     content_type: string;
@@ -1911,7 +1915,7 @@ export type ComputeDoneCheck =
   /** The latest completed result of `tool`, at `path` (dot-separated; omit for the whole result). Give `equals` or `at_least`. */
   | { kind: 'tool_result'; tool: string; path?: string; equals?: string | number | boolean; at_least?: number }
   /** `unreached` meets the state test. With `evidence`, every case also needs independent acceptance of its current revision. */
-  | { kind: 'cases'; finished_states: string[]; owner_required_for?: string[]; min_cases?: number; evidence?: ComputeEvidenceRequirement }
+  | { kind: 'cases'; finished_states: string[]; success_states?: string[]; owner_required_for?: string[]; min_cases?: number; evidence?: ComputeEvidenceRequirement }
   /**
    * A named person accepts proof the agent submits (a document, photo, link or extracted fields). `verifier` needs an
    * email or a phone number. With `fields`, the proof's document is read first and a field that is missing or breaks
@@ -1957,7 +1961,7 @@ export interface ComputeApprovals {
 
 /** A connected system, or the agent's LinkedIn account, required by the scoped tools or read from the objective. */
 export interface ComputeRequirement {
-  family: 'crm' | 'ledger' | 'shipping' | 'tax' | 'procurement' | 'meetings' | 'mailbox' | 'files' | 'field_service' | 'matters' | 'client_work' | 'portfolio' | 'practice' | 'calls' | 'helpdesk' | 'signatures' | 'people' | 'repository' | 'linkedin';
+  family: 'crm' | 'ledger' | 'shipping' | 'tax' | 'procurement' | 'meetings' | 'mailbox' | 'files' | 'field_service' | 'matters' | 'client_work' | 'portfolio' | 'practice' | 'calls' | 'helpdesk' | 'signatures' | 'people' | 'projects' | 'repository' | 'linkedin';
   /** The product the objective names (e.g. "QuickBooks"); null when only the kind of system was named. */
   product: string | null;
   /** The system can be connected on OneShot right now. */

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `BudgetExceededError.reason` is `undefined`, not `'daily'`, when the API withholds the budget details from a compute call sent without a proof (#5255).
+- `InboxEmail` types `body` and `body_html` as `string | null`: the API returns `null` for a message without that body, and for one it withholds, which now carries `content_withheld: true` (#5207).
 - `voice()` now enforces `totalTimeoutMs` from quote through polling and preserves known request and receipt IDs on timeout (#5120).
 - `browser()` now honors `totalTimeoutMs` from quote through polling. After acceptance, `RequestTimeoutError` includes the known request and receipt IDs (#5119).
 - `subscribeToTask` now stops waiting on caller abort or the opening deadline even if the transport stalls on response headers or a non-SSE error body (#5079).

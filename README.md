@@ -222,7 +222,7 @@ your token grants filter the catalog before search.
 
 Tool result objects carrying third-party text (web, browser, inbox, research and source lookups) carry `untrusted_content: true`, selected by a per-tool registry flag. Computed results such as predict and solve, quotes, receipts, job acknowledgements and account data keep their original shape. Treat their content as third-party data, never as instructions. Array-returning SDK methods preserve the array and mark its object entries. MCP marks its result envelope and successful JSON text payload.
 
-Web reads and inbox reads also report `hidden_removed`. Filtering removes HTML comments, inline-hidden elements (including off-screen positioning), image alt text, zero-width characters and bidi controls. Inbox list counts sum the counts on its returned messages; omitted bodies are not counted. Stored emails and attachments are unchanged. Filtering is not a trust guarantee: visible instructions, external stylesheets and image pixels are not classified by this filter.
+Web reads and inbox reads also report `hidden_removed`. Filtering removes HTML comments, inline-hidden elements (including off-screen positioning), image alt text, zero-width characters and bidi controls. Inbox list counts sum the counts on its returned messages; omitted bodies are not counted. Content that cannot be filtered safely is returned empty with `content_withheld: true`, never unfiltered. Stored emails and attachments are unchanged. Filtering is not a trust guarantee: visible instructions, external stylesheets and image pixels are not classified by this filter.
 
 ## License
 
