@@ -519,7 +519,7 @@ export interface WebReadResult extends UntrustedContent {
   markdown: string;
   /** Private org artifacts: authenticated GET returns download_url/expires_at; GET that URL with the same org session within five minutes. */
   screenshot_url?: string;
-  metadata?: { title: string; description: string; statusCode?: number };
+  metadata?: { title: string; description: string; statusCode?: number; published_at?: string };
   truncated?: boolean;
   /** Present when the page could not be filtered safely: `markdown` is empty. */
   content_withheld?: true;
@@ -2192,12 +2192,17 @@ export interface StopComputeGoalResult {
 export type GoalStatus = 'active' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'awaiting_confirmation' | 'awaiting_connection' | 'awaiting_budget' | 'awaiting_tool' | 'awaiting_setup';
 
 export interface ComputeGoalClaimSource {
+  source_id?: string;
   tool: string;
   input_summary: string;
   /** Source-reported time, or null when the tool did not report it. */
   as_of: string | null;
   retrieved_at: string;
   call_id: string | null;
+  url?: string | null;
+  title?: string | null;
+  published_at?: string | null;
+  evidence_type?: 'page_read' | 'search_snippet' | 'tool_call';
 }
 
 export interface ComputeGoalClaim {
