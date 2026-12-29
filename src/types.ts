@@ -1742,7 +1742,18 @@ export interface RoCSResult {
   rocs: number;
   total_spend: string;
   total_value: string;
+  pending_value?: string;
   period_days: number;
+}
+
+export interface ValueVerification {
+  connection_id: string;
+  company_id?: string;
+  invoice_id: string;
+  reason: string;
+  observed_at: string;
+  confirmed_amount: number;
+  pending_amount: number;
 }
 
 export interface Receipt {
@@ -1766,7 +1777,7 @@ export interface Receipt {
   alg: string | null;
   goal_id: string | null;
   settlement_tx: string | null;
-  value_tag: { type: string; amount?: number; label?: string } | null;
+  value_tag: { type: string; amount?: number; label?: string; status?: 'pending' | 'confirmed' | 'rejected'; verification?: ValueVerification } | null;
   job_id: string | null;
   metadata: Record<string, unknown> | null;
   created_at: string;
@@ -1781,6 +1792,7 @@ export interface ReceiptsListResult {
 
 /** A GTM outcome's value, recorded against a cadence correlation key (goalId). */
 export interface ValueOutcome {
+  verification?: ValueVerification;
   outcome_id: string;
   goal_id: string;
   type: string;
@@ -1792,7 +1804,7 @@ export interface ValueOutcome {
   confirmed_at: string | null;
 }
 
-/** Per-cadence RoCS rollup: spend (receipts) vs. value (outcomes) grouped by goalId. */
+/** Per-cadence RoCS includes both receipt tags and grouped outcomes. */
 export interface RoCSByGoalResult {
   goals: Array<{
     goal_id: string;
@@ -2025,6 +2037,11 @@ export interface ComputeQuotedHire {
 
 /** What a quote prices: one unit, the overhead, the whole goal or the units a budget covers, and what it cannot price. */
 export interface ComputeScopePrice {
+  review?: {
+    level: 'light' | 'investigate'; reason: string;
+    allowance_usd: number; execution_usd: number; independent_review_usd: number;
+    shortfall?: { missing_usd: number; minimum_ceiling_usd: number };
+  };
   per_unit: { expected: number; ceiling: number };
   overhead: { expected: number; ceiling: number };
   /** A listed volume: the whole goal. */
@@ -2038,7 +2055,24 @@ export interface ComputeScopePrice {
   purchases?: { limit_usdc: number; per_unit: number; overhead: number; total: number };
 }
 
+export interface GoalQualityContract {
+  version: 1;
+  revision: string;
+  source_text: string;
+  controls: Record<string, string>;
+  criteria: Array<{
+    id: string;
+    kind: 'outcome' | 'requirement' | 'exclusion' | 'evidence' | 'decision';
+    conflicts_with_done_check?: boolean;
+    source: 'user';
+    text: string;
+    check: 'informational';
+  }>;
+  unknowns: string[];
+}
+
 export interface ComputeQuote {
+  quality_contract?: GoalQualityContract;
   /** Account prerequisites and unmatched specialist decisions. Setup is purchased separately. */
   requirements: ComputeToolRequirement[];
   connection_requirements: ComputeRequirement[];
@@ -2175,6 +2209,7 @@ export interface ComputeGoalClaim {
 }
 
 export interface ComputeGoalStatus {
+  quality_contract?: GoalQualityContract;
   id: string;
   status: GoalStatus;
   tool_requests: Array<{ id: string; need: string; status: 'open' | 'queued' | 'filed' | 'building' | 'shipped' | 'declined' | 'matched_existing' | 'duplicate'; tool_name?: string }>;

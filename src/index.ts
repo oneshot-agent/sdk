@@ -3374,10 +3374,8 @@ export class OneShot {
   }
 
   /**
-   * Per-cadence RoCS rollup - spend (from receipts) vs. value (from outcomes)
-   * grouped by `decisionContext.goalId`. Answers "what did this cadence cost vs.
-   * earn" in one query. `value` counts judge-confirmed outcomes; `pending_value`
-   * surfaces self-reported outcomes not yet confirmed.
+   * Per-cadence RoCS grouped by `decisionContext.goalId`. `value` counts only
+   * confirmed portions of receipt tags and outcomes; `pending_value` includes remainders.
    *
    * @example
    * ```typescript
