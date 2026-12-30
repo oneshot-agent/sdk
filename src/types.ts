@@ -2207,14 +2207,40 @@ export interface ComputeGoalClaimSource {
 
 export interface ComputeGoalClaim {
   text: string;
-  kind: 'observed' | 'inferred';
+  kind: 'observed' | 'inferred' | 'assumption' | 'question';
+  criterion_ids?: string[];
+  search_scope?: string;
+  search_limits?: string;
   sources: ComputeGoalClaimSource[];
   /** Zero-based indices of earlier claims. Inference rules are stated in text. */
   basis?: number[];
 }
 
+interface ClaimEvidence {
+  source_id: string;
+  evidence_type: 'page_read' | 'search_snippet' | 'tool_call';
+  excerpt: string | null;
+  url: string | null;
+  published_at: string | null;
+}
+
+export interface GoalEvidenceReview {
+  revision: string;
+  verdict: 'verified' | 'unverified';
+  inaccessible_sources: string[];
+  criteria: Array<{
+    criterion_id: string;
+    verdict: 'verified' | 'unverified';
+    claim_indices: number[];
+    evidence: Array<ClaimEvidence & { claim_index: number }>;
+    conflicts: ClaimEvidence[];
+    missing_support: string[];
+  }>;
+}
+
 export interface ComputeGoalStatus {
   quality_contract?: GoalQualityContract;
+  evidence_review?: GoalEvidenceReview;
   id: string;
   status: GoalStatus;
   tool_requests: Array<{ id: string; need: string; status: 'open' | 'queued' | 'filed' | 'building' | 'shipped' | 'declined' | 'matched_existing' | 'duplicate'; tool_name?: string }>;

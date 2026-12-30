@@ -249,7 +249,7 @@ import type {
   Receipt, ReceiptsListResult, UnifiedBalance, CreditsTopUpResult, ComputeSchedule, ComputeOptions, ComputeGoalScope, ComputeScopeUse, ComputeScopePrice,
   ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeGoalListOptions, ComputeGoalPage, ComputeDocument, ComputeDocumentMime, DownloadComputeArtifactOptions, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
   ComputeCaseListOptions, ComputeCasePage, ComputeCaseDetail, ComputeDelivery,
-  ComputeGoalClaim, ComputeGoalClaimSource,
+  ComputeGoalClaim, ComputeGoalClaimSource, GoalEvidenceReview,
   ComputeBudgetStatus, CancelComputeGoalResult, CancelComputeCasesOptions, CancelComputeCasesResult, StopComputeGoalResult,
   ComputeEvent, ComputeEventResult, ComputeEventsResult,
   TaskPushNotificationConfig, CreateTaskPushNotificationConfigOptions, ListTaskPushNotificationConfigsOptions, TaskPushNotificationConfigList,
