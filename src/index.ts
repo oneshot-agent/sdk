@@ -249,7 +249,7 @@ import type {
   Receipt, ReceiptsListResult, UnifiedBalance, CreditsTopUpResult, ComputeSchedule, ComputeOptions, ComputeGoalScope, ComputeScopeUse, ComputeScopePrice,
   ComputeQuote, ComputeGoalResult, ComputeGoalStatus, ComputeGoalListOptions, ComputeGoalPage, ComputeDocument, ComputeDocumentMime, DownloadComputeArtifactOptions, ComputeStatusUpdateFn, ComputeTask, ComputeTaskListOptions, ComputeTaskPage, ComputeOutput, ComputeOutputContent, ComputeOutputListOptions, ComputeOutputPage,
   ComputeCaseListOptions, ComputeCasePage, ComputeCaseDetail, ComputeDelivery,
-  ComputeGoalClaim, ComputeGoalClaimSource, GoalEvidenceReview,
+  ComputeGoalClaim, ComputeGoalClaimSource, GoalEvidenceReview, VerificationReport,
   ComputeBudgetStatus, CancelComputeGoalResult, CancelComputeCasesOptions, CancelComputeCasesResult, StopComputeGoalResult,
   ComputeEvent, ComputeEventResult, ComputeEventsResult,
   TaskPushNotificationConfig, CreateTaskPushNotificationConfigOptions, ListTaskPushNotificationConfigsOptions, TaskPushNotificationConfigList,
@@ -2931,7 +2931,7 @@ export class OneShot {
    * });
    * ```
    */
-  async respondToComputeTask(goalId: string, input: { task_id: string; response?: string; approved?: boolean }): Promise<{ task_id: string; goal_id: string; task_status: string; orchestrator_action: string }> {
+  async respondToComputeTask(goalId: string, input: { task_id: string; response?: string; record_replacement?: boolean; approved?: boolean }): Promise<{ task_id: string; goal_id: string; task_status: string; orchestrator_action: string }> {
     const goalPath = computeGoalPath(goalId);
     this.validate(input.task_id, 'task_id');
 

@@ -2038,6 +2038,7 @@ export interface ComputeQuotedHire {
 /** What a quote prices: one unit, the overhead, the whole goal or the units a budget covers, and what it cannot price. */
 export interface ComputeScopePrice {
   review?: {
+    version?: 1;
     level: 'light' | 'investigate'; reason: string;
     allowance_usd: number; execution_usd: number; independent_review_usd: number;
     shortfall?: { missing_usd: number; minimum_ceiling_usd: number };
@@ -2071,7 +2072,19 @@ export interface GoalQualityContract {
   unknowns: string[];
 }
 
+export interface GoalRecordsView {
+  question: string;
+  instructions: Array<{ text: string; at: string; version: number }>;
+  state: 'ready' | 'unknown' | 'conflict';
+  items: Array<{ status: 'unknown' } | {
+    status: 'observed' | 'open' | 'advisory' | 'confirmed' | 'instruction';
+    source_id: string; source: string; scope: string; at: string; revision: string; text: string;
+    as_of?: string | null; retrieved_at?: string | null; changed?: boolean; previous_revision?: string; conflict?: boolean; choice_expired?: boolean; choice_id?: string;
+  }>;
+}
+
 export interface ComputeQuote {
+  goal_records?: GoalRecordsView;
   quality_contract?: GoalQualityContract;
   /** Account prerequisites and unmatched specialist decisions. Setup is purchased separately. */
   requirements: ComputeToolRequirement[];
@@ -2238,7 +2251,25 @@ export interface GoalEvidenceReview {
   }>;
 }
 
+export interface VerificationReport {
+  version: 1;
+  revision: string;
+  contract_revision: string;
+  run_number: number;
+  level: 'light' | 'investigate';
+  reviewed: boolean;
+  verdict: 'verified' | 'revision_required' | 'insufficient_evidence' | 'contradicted';
+  evidence: string[];
+  uncertainties: string[];
+  contradictions: string[];
+  criteria: Array<{ criterion_id: string; passed: boolean }>;
+  cost_usdc: number;
+}
+
 export interface ComputeGoalStatus {
+  goal_records?: GoalRecordsView;
+  verification_report?: VerificationReport;
+  verification_history?: VerificationReport[];
   quality_contract?: GoalQualityContract;
   evidence_review?: GoalEvidenceReview;
   id: string;
