@@ -2076,11 +2076,13 @@ export interface GoalRecordsView {
   question: string;
   instructions: Array<{ text: string; at: string; version: number }>;
   state: 'ready' | 'unknown' | 'conflict';
-  items: Array<{ status: 'unknown' } | {
+  items: Array<{ status: 'unknown'; reason?: string } | {
     status: 'observed' | 'open' | 'advisory' | 'confirmed' | 'instruction';
     source_id: string; source: string; scope: string; at: string; revision: string; text: string;
+    refresh_usdc?: number;
     as_of?: string | null; retrieved_at?: string | null; changed?: boolean; previous_revision?: string; conflict?: boolean; choice_expired?: boolean; choice_id?: string;
   }>;
+  refresh_usdc?: number;
 }
 
 export interface ComputeQuote {
