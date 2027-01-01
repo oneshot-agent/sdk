@@ -1364,13 +1364,15 @@ export interface InboundCallsOptions {
 }
 
 export interface Notification {
+  visibility?: 'withheld' | 'unknown';
+  withheld_reason?: string;
   id: string;
   agentId: string;
   type: 'job_completed' | 'job_failed' | 'voice_completed' | 'sms_completed' | 'credit_issued' | 'domain_expiring' | 'phone_expiring'
     | 'goal_awaiting_budget' | 'goal_budget_warning' | 'watch_change';
   title: string;
   body?: string;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> | null;
   read: boolean;
   createdAt: string;
 }
@@ -1757,6 +1759,10 @@ export interface ValueVerification {
 }
 
 export interface Receipt {
+  visibility?: 'withheld' | 'unknown';
+  withheld_reason?: string;
+  partial?: true;
+  verifiable?: false;
   id: string;
   receipt_id: string;
   agent_id: string;
@@ -2190,10 +2196,15 @@ export interface CancelComputeCasesOptions {
 
 export interface CancelComputeCasesResult {
   goal_id: string;
+  /** Empty when the goal's content is not shown; `cancelled_count` still counts every case cancelled. */
   cancelled: Array<{ key: string; was: string; refunded_usdc: string }>;
+  /** Present when case details are hidden. */
+  cancelled_count?: number;
   refunded_usdc: string;
   skipped: number;
   next_cursor: string | null;
+  visibility?: 'withheld' | 'unknown';
+  withheld_reason?: string;
 }
 
 export interface StopComputeGoalResult {
@@ -2221,6 +2232,7 @@ export interface ComputeGoalClaimSource {
 }
 
 export interface ComputeGoalClaim {
+  revision?: string;
   text: string;
   kind: 'observed' | 'inferred' | 'assumption' | 'question';
   criterion_ids?: string[];
@@ -2270,6 +2282,16 @@ export interface VerificationReport {
 
 export interface ComputeGoalStatus {
   goal_records?: GoalRecordsView;
+  partial_result?: {
+    result: string;
+    result_at: string;
+    run_number: number;
+    accepted: false;
+    stop_reason: string;
+    claims?: ComputeGoalClaim[];
+    verification_report?: VerificationReport;
+    evidence_review?: GoalEvidenceReview;
+  };
   verification_report?: VerificationReport;
   verification_history?: VerificationReport[];
   quality_contract?: GoalQualityContract;
@@ -2280,7 +2302,10 @@ export interface ComputeGoalStatus {
   setup_hold?: { since: string; requires: ComputeToolRequirement[] } | null;
   connection_hold?: { since: string; requires: ComputeRequirement[] } | null;
   name: string;
-  objective: string;
+  objective: string | null;
+  /** `unknown`: access could not be looked up just now, so the content is not shown; read it again later. */
+  visibility?: 'full' | 'withheld' | 'unknown';
+  withheld_reason?: string;
   current_phase: string | null;
   plan: unknown;
   budget: {
@@ -2299,9 +2324,28 @@ export interface ComputeGoalStatus {
   budget_hold?: { since: string; units_done: number; units_left?: number; cost_to_finish?: number; price_per_unit?: number; blocked_call?: { tool: string; label: string; amount_usdc: number; shortfall_usdc: number } } | null;
   /** Why the goal ended. Budget exhaustion holds for 7 days before ending `budget_exhausted`. */
   end_reason?: ComputeEndReason | null;
-  /** The goal's answer in the planner's words, written when it finished. What its tasks produced: `getComputeOutputs`. */
+  /** Accepted answer or proposal awaiting confirmation. What its tasks produced: `getComputeOutputs`. */
   result?: string | null;
   result_at?: string | null;
+  result_revision?: string;
+  follow_up?: {
+    parent_goal_id: string;
+    follow_up_id: string;
+    action: 'investigate' | 'prepare';
+    finding: { kind: 'result' } | { kind: 'claim'; index: number };
+    finding_revision: string;
+    finding_text: string;
+    result_revision: string;
+    question: string;
+    note: string;
+    exclusions: string[];
+    open_assumptions: string[];
+    cited_evidence: {
+      title: string;
+      url: string | null;
+      date: string | null;
+    }[];
+  };
   claims?: ComputeGoalClaim[];
   started_at: string | null;
   completed_at: string | null;
@@ -2350,6 +2394,9 @@ export interface ComputeGoalSummary {
   name: string;
   created_at: string;
   completed_at: string | null;
+  /** `unknown`: access could not be looked up just now, so the content is not shown; read it again later. */
+  visibility?: 'full' | 'withheld' | 'unknown';
+  withheld_reason?: string;
 }
 
 export interface ComputeGoalListOptions {

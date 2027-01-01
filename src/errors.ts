@@ -307,3 +307,22 @@ export class ActionDeniedError extends OneShotError {
     this.name = 'ActionDeniedError';
   }
 }
+
+/**
+ * The server withheld this job's result because its goal uses records the caller
+ * can no longer see. Distinct from a tool result and from a failed job.
+ */
+export class ContentWithheldError extends OneShotError {
+  readonly code = 'content_withheld' as const;
+  readonly visibility = 'withheld' as const;
+  constructor(
+    public readonly reason: string,
+    public readonly requestId?: string,
+    public readonly receiptId?: string,
+    public readonly settlementStatus?: string,
+    public readonly status?: string,
+  ) {
+    super(reason);
+    this.name = 'ContentWithheldError';
+  }
+}

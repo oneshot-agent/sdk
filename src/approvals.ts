@@ -28,6 +28,9 @@ import { abortable, deadlineScope } from './deadline';
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled' | 'consumed';
 
 export interface Approval {
+  visibility?: 'withheld' | 'unknown';
+  withheld_reason?: string;
+  can_approve?: boolean;
   approval_id: string;
   source: 'policy' | 'api' | 'compute';
   tool: PolicyTool | null;

@@ -46,6 +46,10 @@ export interface MailOrder {
   fulfillment_status: string;
   receipt_id: string;
   signed_receipt: unknown;
+  visibility?: "withheld" | "unknown";
+  withheld_reason?: string;
+  partial?: true;
+  verifiable?: false;
   total_usdc: string;
   idempotency_key: string;
   events: { event_id: string; event_type: string; occurred_at: string }[];

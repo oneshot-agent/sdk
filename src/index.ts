@@ -33,6 +33,7 @@ import {
   JobTimeoutError,
   ValidationError,
   ContentBlockedError,
+  ContentWithheldError,
   EmergencyNumberError,
   PaymentError,
   BudgetExceededError,
@@ -56,6 +57,15 @@ const SDK_VERSION = '0.70.0';
 
 interface ToolRequestContext { phase: string; requestId?: string; receiptId?: string }
 
+export interface ComputeTaskDecision {
+  task_id: string;
+  goal_id: string;
+  task_status: string;
+  orchestrator_action?: string;
+  visibility?: 'withheld' | 'unknown';
+  withheld_reason?: string;
+}
+
 interface QuoteToPayOptions<Q> {
   endpoint: string;
   payload: Record<string, unknown>;
@@ -78,6 +88,7 @@ interface QuoteToPayOptions<Q> {
 
 /** Shared state between the WebSocket and HTTP branches of one job wait. */
 interface JobWaitState {
+  receiptId?: string;
   /** A request-scoped message arrived over the socket: push works for this job. */
   pushConfirmed: boolean;
   resultTool?: string;
@@ -1222,7 +1233,7 @@ export class OneShot {
     this.log(`SMS queued: ${result.request_id}`);
 
     if (options.wait !== false && result.request_id) {
-      return this.pollJob(result.request_id, options.timeout ?? 60, options.signal, options.onStatusUpdate);
+      return this.pollJob(result.request_id, options.timeout ?? 60, options.signal, options.onStatusUpdate, undefined, '', result.receipt_id);
     }
     return result;
   }
@@ -2931,7 +2942,7 @@ export class OneShot {
    * });
    * ```
    */
-  async respondToComputeTask(goalId: string, input: { task_id: string; response?: string; record_replacement?: boolean; approved?: boolean }): Promise<{ task_id: string; goal_id: string; task_status: string; orchestrator_action: string }> {
+  async respondToComputeTask(goalId: string, input: { task_id: string; response?: string; record_replacement?: boolean; approved?: boolean }): Promise<ComputeTaskDecision> {
     const goalPath = computeGoalPath(goalId);
     this.validate(input.task_id, 'task_id');
 
@@ -2948,24 +2959,25 @@ export class OneShot {
       throw new ToolError('Failed to respond to compute task', response.status, await response.text(), response.headers.get('retry-after'));
     }
 
-    const json = await response.json() as { data: { task_id: string; goal_id: string; task_status: string; orchestrator_action: string } };
+    const json = await response.json() as { data: ComputeTaskDecision };
     return json.data;
   }
 
   /**
    * Answer whether a goal in `awaiting_confirmation` is done. A goal with no
    * done-check completes only when its owner confirms: the agent that ran it
-   * cannot. `approved: false` sends it back with `response` as what is missing.
+   * cannot. `approved: false` sends it back with `response` as what is missing,
+   * or ends it as `failed` when declining a saved revision past the deadline.
    *
    * @example
    * ```typescript
    * const goal = await agent.getComputeGoal(goalId);
-   * if (goal.status === 'awaiting_confirmation') {
+   * if (goal.status === 'awaiting_confirmation' && goal.visibility === 'full') {
    *   await agent.confirmComputeGoal(goalId, { approved: true });
    * }
    * ```
    */
-  async confirmComputeGoal(goalId: string, input: { approved: boolean; response?: string }): Promise<{ goal_id: string; status: 'completed' | 'active'; end_reason: string | null; orchestrator_action: string }> {
+  async confirmComputeGoal(goalId: string, input: { approved: boolean; response?: string }): Promise<{ goal_id: string; status: 'completed' | 'active' | 'failed'; end_reason?: string | null; orchestrator_action?: string }> {
     const response = await this.fetchApi(`${this.baseUrl}${computeGoalPath(goalId)}/respond`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await this.signedReadHeaders('write')) },
@@ -2973,7 +2985,7 @@ export class OneShot {
     });
     if (response.status === 404) throw new ToolError('Goal not found', 404, await response.text(), response.headers.get('retry-after'));
     if (!response.ok) throw new ToolError('Failed to confirm compute goal', response.status, await response.text(), response.headers.get('retry-after'));
-    const json = await response.json() as { data: { goal_id: string; status: 'completed' | 'active'; end_reason: string | null; orchestrator_action: string } };
+    const json = await response.json() as { data: { goal_id: string; status: 'completed' | 'active' | 'failed'; end_reason?: string | null; orchestrator_action?: string } };
     return json.data;
   }
 
@@ -4139,7 +4151,8 @@ export class OneShot {
       if (scope.signal.aborted && cancellationError) throw cancellationError();
       if (error instanceof Error) Object.assign(error, { idempotencyKey: key,
         ...(context.requestId ? { requestId: context.requestId } : {}),
-        receiptId: context.receiptId, phase: context.phase });
+        receiptId: error instanceof ContentWithheldError ? error.receiptId ?? context.receiptId : context.receiptId,
+        phase: context.phase });
       throw error;
     } finally { scope.close(); }
   }
@@ -4415,6 +4428,19 @@ export class OneShot {
   }
 
   private unwrapJobResult(job: Record<string, unknown>, fallback?: unknown): unknown {
+    const prior = fallback as Record<string, unknown> | undefined;
+    const requestId = job.request_id || prior?.request_id;
+    const receiptId = job.receipt_id || prior?.receipt_id;
+    const settlementStatus = job.settlement_status || prior?.settlement_status;
+    if (job.visibility === 'withheld') {
+      throw new ContentWithheldError(
+        typeof job.withheld_reason === 'string' && job.withheld_reason.trim() ? job.withheld_reason : 'Job content withheld: you can no longer access its records.',
+        typeof requestId === 'string' ? requestId : undefined,
+        typeof receiptId === 'string' ? receiptId : undefined,
+        typeof settlementStatus === 'string' ? settlementStatus : undefined,
+        typeof job.status === 'string' ? job.status : undefined,
+      );
+    }
     const result = job.result ?? job;
     if (result && typeof result === 'object' && !Array.isArray(result)) {
       const value = { ...result } as Record<string, unknown>;
@@ -4422,12 +4448,6 @@ export class OneShot {
         if (field in job) value[field] = job[field];
       }
       if (typeof job.workbook_url === 'string' && job.workbook_url) value.workbook_url = job.workbook_url;
-      const prior = fallback && typeof fallback === 'object' && !Array.isArray(fallback)
-        ? fallback as Record<string, unknown>
-        : undefined;
-      const requestId = job.request_id || prior?.request_id;
-      const receiptId = job.receipt_id || prior?.receipt_id;
-      const settlementStatus = job.settlement_status || prior?.settlement_status;
       if (requestId && !('request_id' in value)) value.request_id = requestId;
       if (receiptId && !value.receipt_id) value.receipt_id = receiptId;
       if (settlementStatus && !value.settlement_status) value.settlement_status = settlementStatus;
@@ -4443,6 +4463,7 @@ export class OneShot {
     onStatusUpdate?: StatusUpdateFn,
     phoneOpts?: { waitForPhones?: boolean; phoneTimeoutSec?: number },
     tool = '',
+    receiptId?: string,
   ): Promise<T> {
     // Race HTTP with WebSocket push so a broken push channel cannot stall job completion.
     if (signal?.aborted) throw new OneShotError('Operation cancelled');
@@ -4451,7 +4472,7 @@ export class OneShot {
     if (signal?.aborted) inner.abort();
     else signal?.addEventListener('abort', onOuterAbort, { once: true });
 
-    const wait: JobWaitState = { pushConfirmed: false, lastStatus: undefined, via: undefined };
+    const wait: JobWaitState = { pushConfirmed: false, lastStatus: undefined, via: undefined, receiptId };
     const notify = (status: string) => {
       // Progress observers must not alter job outcomes or trigger HTTP retries.
       try {
@@ -4655,6 +4676,7 @@ export class OneShot {
           }
 
           emit(String(msg.status));
+          if (msg.visibility === 'withheld') this.unwrapJobResult(msg, { receipt_id: wait.receiptId });
           if (msg.status === 'completed') {
             this.log('Job completed (WebSocket)');
             settle(() => {
@@ -4750,6 +4772,7 @@ export class OneShot {
         const job = await resp.json() as Record<string, unknown>;
 
         emit?.(String(job.status));
+        if (job.visibility === 'withheld') this.unwrapJobResult(job, { request_id: requestId, receipt_id: wait?.receiptId });
         if (job.status === 'completed') {
           this.log('Job completed');
           if (wait) { wait.via = 'http'; wait.resultTool = typeof job.result_tool === 'string' ? job.result_tool : undefined; }
